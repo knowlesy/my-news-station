@@ -827,6 +827,21 @@
         </div>
 
         <!-- Schedule + Storage Retention -->
+        <!-- Speech engine; each track's voice list follows it -->
+        <div>
+          <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">SPEECH</div>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            <label for="ttsEngineSelect" style="font-size:0.78rem; color:var(--ctp-text);">Engine</label>
+            <select id="ttsEngineSelect" style="height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; font-size:0.75rem; padding:0 1.6rem 0 0.5rem; outline:none;">
+              <option value="phonon" selected>Phonon (local, recommended)</option>
+              <option value="edge">Microsoft Edge (online)</option>
+            </select>
+          </div>
+          <div class="modal-help">
+            Phonon runs on the server itself with no internet needed. Microsoft Edge voices are fetched online. Each track's voice is chosen in its own settings drawer and follows the engine; a voice from the other engine is replaced by the engine's default.
+          </div>
+        </div>
+
         <div>
           <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">SCHEDULE &amp; STORAGE</div>
           <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.4rem;">
@@ -1048,15 +1063,7 @@
             <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
               <span style="width:70px; flex-shrink:0;">Voice</span>
               <select id="voiceIngestSelect" style="flex:1; min-width:0; height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; font-size:0.75rem; padding:0 1.6rem 0 0.5rem; outline:none;">
-                  <option value="en-GB-SoniaNeural">🇬🇧 Sonia (Female)</option>
-                  <option value="en-GB-RyanNeural">🇬🇧 Ryan (Male)</option>
-                  <option value="en-GB-LibbyNeural">🇬🇧 Libby (Female)</option>
-                  <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
-                  <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
-                  <option value="en-US-GuyNeural">🇺🇸 Guy (Male)</option>
-                  <option value="en-US-BrianNeural">🇺🇸 Brian (Male)</option>
-                  <option value="en-AU-NatashaNeural">🇦🇺 Natasha (Female)</option>
-                  <option value="en-AU-WilliamNeural">🇦🇺 William (Male)</option>
+              <!-- Options are filled in by settings.js for the chosen engine -->
               </select>
             </label>
             <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
@@ -1210,12 +1217,7 @@
             <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">VOICE MODEL</div>
             <div style="display:flex; gap:0.5rem; align-items:center;">
               <select id="voiceShortSelect" style="flex:1; height: 32px; padding: 0.25rem 0.5rem; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
-                <option value="en-GB-SoniaNeural" selected>🇬🇧 Sonia (Female)</option>
-                <option value="en-GB-RyanNeural">🇬🇧 Ryan (Male)</option>
-                <option value="en-GB-LibbyNeural">🇬🇧 Libby (Female)</option>
-                <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
-                <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
-                <option value="en-AU-NatashaNeural">🇦🇺 Natasha (Female)</option>
+              <!-- Options are filled in by settings.js for the chosen engine -->
               </select>
               <button onclick="playVoiceSample('radio')" class="btn" style="height:32px; padding:0 0.75rem; font-size:0.75rem; border-radius:6px; background:var(--ctp-surface0); border:1px solid var(--ctp-surface1); color:var(--ctp-text); cursor:pointer; font-weight:500;" onmouseover="this.style.background='var(--ctp-surface1)'" onmouseout="this.style.background='var(--ctp-surface0)'">▶ Example</button>
             </div>
@@ -1274,15 +1276,7 @@
             <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">VOICE MODEL</div>
             <div style="display:flex; gap:0.5rem; align-items:center;">
               <select id="voiceBulletinSelect" style="flex:1; min-width:0; padding: 0.25rem 0.5rem; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
-                <option value="en-GB-RyanNeural" selected>🇬🇧 Ryan (Male)</option>
-                <option value="en-GB-SoniaNeural">🇬🇧 Sonia (Female)</option>
-                <option value="en-GB-LibbyNeural">🇬🇧 Libby (Female)</option>
-                <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
-                <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
-                <option value="en-US-GuyNeural">🇺🇸 Guy (Male)</option>
-                <option value="en-US-BrianNeural">🇺🇸 Brian (Male)</option>
-                <option value="en-AU-NatashaNeural">🇦🇺 Natasha (Female)</option>
-                <option value="en-AU-WilliamNeural">🇦🇺 William (Male)</option>
+              <!-- Options are filled in by settings.js for the chosen engine -->
               </select>
               <button onclick="playVoiceSample('bulletin')" class="btn" style="height:32px; padding:0 0.75rem; font-size:0.75rem; border-radius:6px; background:var(--ctp-surface0); border:1px solid var(--ctp-surface1); color:var(--ctp-text); cursor:pointer; font-weight:500;" onmouseover="this.style.background='var(--ctp-surface1)'" onmouseout="this.style.background='var(--ctp-surface0)'">▶ Example</button>
             </div>
@@ -1367,12 +1361,7 @@
             <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">VOICE MODEL</div>
             <div style="display:flex; gap:0.5rem; align-items:center;">
               <select id="voiceLongSelect" style="flex:1; height: 32px; padding: 0.25rem 0.5rem; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
-                <option value="en-US-GuyNeural" selected>🇺🇸 Guy (Male)</option>
-                <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
-                <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
-                <option value="en-US-BrianNeural">🇺🇸 Brian (Male)</option>
-                <option value="en-GB-RyanNeural">🇬🇧 Ryan (Male)</option>
-                <option value="en-AU-WilliamNeural">🇦🇺 William (Male)</option>
+              <!-- Options are filled in by settings.js for the chosen engine -->
               </select>
               <button onclick="playVoiceSample('podcast')" class="btn" style="height:32px; padding:0 0.75rem; font-size:0.75rem; border-radius:6px; background:var(--ctp-surface0); border:1px solid var(--ctp-surface1); color:var(--ctp-text); cursor:pointer; font-weight:500;" onmouseover="this.style.background='var(--ctp-surface1)'" onmouseout="this.style.background='var(--ctp-surface0)'">▶ Example</button>
             </div>

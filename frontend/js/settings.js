@@ -4,6 +4,9 @@
 // `currentConfig`); only cosmetic prefs (theme) and the clicked-editions
 // list stay in localStorage.
 import { $, toast } from './utils.js';
+import {
+  DEFAULT_ENGINE, normaliseEngine, voicesFor, voiceForEngine, voiceDisplayName, previewUrl,
+} from './voices.js';
 
 // ── Theme ────────────────────────────────────────────────────────
 const themeSelect = $('themeSelect');
@@ -74,16 +77,39 @@ function setSelectValue(el, value) {
   el.value = value ?? '';
 }
 
+// ── Speech engine + voice lists ──────────────────────────────────
+// Each track's voice select lists the voices of the chosen engine. A stored
+// voice that belongs to the other engine is replaced by the engine's default.
+const VOICE_SELECTS = {
+  radio: 'voiceShortSelect', podcast: 'voiceLongSelect',
+  bulletin: 'voiceBulletinSelect', ingest: 'voiceIngestSelect',
+};
+
+/** Rebuild every voice select for the chosen engine. `stored` maps track -> voice
+ *  to keep when it suits the engine; omitted tracks keep their current selection. */
+function fillVoiceSelects(stored = {}) {
+  const engine = $('ttsEngineSelect').value;
+  for (const [track, id] of Object.entries(VOICE_SELECTS)) {
+    const el = $(id);
+    if (!el) continue;
+    const wanted = track in stored ? stored[track] : el.value;
+    el.replaceChildren(...voicesFor(engine).map(v => new Option(v.label, v.value)));
+    el.value = voiceForEngine(engine, wanted, track);
+  }
+}
+
 // ── Voice + per-briefing source selection ────────────────────────
 // (config.json-backed; falls back to legacy localStorage values once)
 export function loadSettings() {
   $('skipPaywalledCheckbox').checked = currentConfig.skip_paywalled_posts !== false;
 
-  setSelectValue($('voiceShortSelect'), currentConfig.voice_short
-    || localStorage.getItem('voice_short') || 'en-GB-SoniaNeural');
-  setSelectValue($('voiceLongSelect'), currentConfig.voice_long
-    || localStorage.getItem('voice_long') || 'en-US-GuyNeural');
-  setSelectValue($('voiceBulletinSelect'), currentConfig.voice_bulletin || 'en-GB-RyanNeural');
+  $('ttsEngineSelect').value = normaliseEngine(currentConfig.tts_engine || DEFAULT_ENGINE);
+  fillVoiceSelects({
+    radio: currentConfig.voice_short || localStorage.getItem('voice_short'),
+    podcast: currentConfig.voice_long || localStorage.getItem('voice_long'),
+    bulletin: currentConfig.voice_bulletin,
+    ingest: currentConfig.voice_ingest,
+  });
 
   const savedShort = currentConfig.sources_short?.length
     ? currentConfig.sources_short.join(',')
@@ -160,9 +186,11 @@ export async function saveSettings() {
   try {
     await postConfig({
       skip_paywalled_posts: $('skipPaywalledCheckbox').checked,
+      tts_engine: $('ttsEngineSelect').value,
       voice_short: $('voiceShortSelect').value,
       voice_long: $('voiceLongSelect').value,
       voice_bulletin: $('voiceBulletinSelect').value,
+      voice_ingest: $('voiceIngestSelect').value,
       sources_short: getSelectedSources('short'),
       sources_long: getSelectedSources('long'),
       sources_bulletin: bulletinSourcesForSave(),
@@ -186,6 +214,12 @@ export async function saveSettings() {
   'personalityRadioCheckbox', 'personalityPodcastCheckbox', 'personalityBulletinCheckbox',
   'dropboxRadioCheckbox', 'dropboxBulletinCheckbox', 'dropboxPodcastCheckbox',
 ].forEach(id => $(id).addEventListener('change', saveSettings));
+
+// Changing the engine swaps the voice lists (wrong-engine voices fall back to the default) and saves.
+$('ttsEngineSelect').addEventListener('change', () => {
+  fillVoiceSelects();
+  saveSettings();
+});
 
 ['bulletinMinInput', 'bulletinMaxInput'].forEach(id => {
   $(id).addEventListener('change', () => {
@@ -214,19 +248,19 @@ window.toggleCardSettings = function(type) {
 };
 
 window.playVoiceSample = function(type) {
-  const select = $({ radio: 'voiceShortSelect', podcast: 'voiceLongSelect',
-                    bulletin: 'voiceBulletinSelect', ingest: 'voiceIngestSelect' }[type]);
+  const select = $(VOICE_SELECTS[type]);
   const voice = select.value;
+  const engine = $('ttsEngineSelect').value;
 
   if (activeAudioSample) {
     activeAudioSample.pause();
     activeAudioSample = null;
   }
 
-  const name = voice.split('-').pop().replace('Neural', '');
+  const name = voiceDisplayName(engine, voice);
   toast(`Requesting sample for ${name}…`, 'info');
 
-  const audio = new Audio(`/api/tts/preview?voice=${encodeURIComponent(voice)}`);
+  const audio = new Audio(previewUrl(engine, voice));
   activeAudioSample = audio;
 
   audio.play().then(() => {
@@ -706,6 +740,7 @@ const FIELD_ELEMENTS = {
   opds_enabled: ['opdsEnabledCheckbox'],
   source_health_dead_days: ['sourceHealthDeadDaysInput'],
   cleanup_max_age_days: ['cleanupDaysInput'],
+  tts_engine: ['ttsEngineSelect'],
   voice_short: ['voiceShortSelect'],
   voice_long: ['voiceLongSelect'],
   voice_bulletin: ['voiceBulletinSelect'],
@@ -825,8 +860,9 @@ function populateOptionsModal() {
   populateDropbox();
   $('labsIngestEnabledCheckbox').checked = cfg.labs_ingest_enabled === true;
   $('labsIngestPathInput').value = cfg.labs_ingest_path ?? DEFAULT_INGEST_PATH;
-  setSelectValue($('voiceIngestSelect'), cfg.voice_ingest || 'en-GB-SoniaNeural');
   $('labsIngestNotifyCheckbox').checked = cfg.labs_ingest_notify_missing === true;
+  $('ttsEngineSelect').value = normaliseEngine(cfg.tts_engine || DEFAULT_ENGINE);
+  fillVoiceSelects({ ingest: cfg.voice_ingest });
   $('ntfyEnabledCheckbox').checked = cfg.ntfy_enabled === true;
   $('ntfyServerInput').value = cfg.ntfy_server || 'https://ntfy.sh';
   $('ntfyTopicInput').value = cfg.ntfy_topic || '';
