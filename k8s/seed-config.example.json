@@ -13,8 +13,9 @@
   "source_order": [],
   "system_prompt": null,
 
-  "voice_short": "en-GB-SoniaNeural",
-  "voice_long": "en-US-GuyNeural",
+  "tts_engine": "phonon",
+  "voice_short": "Freya",
+  "voice_long": "Freya",
   "sources_short": [],
   "sources_long": [],
 

@@ -37,6 +37,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import bulletin as bulletin_lib
 import ingest as ingest_lib
 import station_config
+import tts as tts_lib
 from tts import Section, generate_tts, render_sections  # noqa: F401  (generate_tts stays importable here)
 
 # ═══════════════════════════════════════════════════════════════════
@@ -94,13 +95,10 @@ USER_AGENT = (
 )
 
 # ── TTS voices ───────────────────────────────────────────────────
+# The engine is the `tts_engine` setting (phonon by default, edge as an option).
+# Voices belong to an engine; DEFAULT_VOICES[engine][track] is the fallback.
 # Precedence: env (manual trigger params) > config.json > these defaults.
-DEFAULT_VOICES = {
-    "radio":    "en-GB-SoniaNeural",   # Flash briefing — crisp British female
-    "podcast":  "en-US-GuyNeural",     # Long podcast — warm American male
-    "bulletin": "en-GB-RyanNeural",    # News bulletin
-    "ingest":   "en-GB-SoniaNeural",   # Labs ingest (explainer)
-}
+DEFAULT_VOICES = tts_lib.DEFAULT_VOICES
 VOICE_ENV = {"radio": "VOICE_SHORT", "podcast": "VOICE_LONG"}
 VOICE_CONFIG_KEY = {"radio": "voice_short", "podcast": "voice_long",
                     "bulletin": "voice_bulletin", "ingest": "voice_ingest"}
@@ -169,6 +167,7 @@ CONFIG_DEFAULTS: dict = {
     "enable_podcast": False,
     "enable_tldr": True,
     "llm_bulletin": None,
+    "tts_engine": tts_lib.DEFAULT_ENGINE,
     "voice_bulletin": None,
     "sources_bulletin": [],
     "bulletin_min_minutes": 6,
@@ -201,15 +200,42 @@ def cfg(key: str, default=None):
     return value if value is not None else default
 
 
+def resolve_engine() -> str:
+    """The TTS engine from the `tts_engine` setting; an unknown value falls back to the default."""
+    configured = cfg("tts_engine")
+    engine = tts_lib.normalise_engine(configured)
+    if engine is None:
+        log.warning("Unknown tts_engine %r — using %s", configured, tts_lib.DEFAULT_ENGINE)
+        return tts_lib.DEFAULT_ENGINE
+    return engine
+
+
+tts_lib.set_engine_resolver(resolve_engine)
+
+
 def resolve_voice(track: str) -> str:
-    """Voice for a track: env (manual trigger) > config.json > built-in default."""
+    """
+    Voice for a track: env (manual trigger) > config.json > the engine's default.
+    A voice that is not valid for the active engine (say an Edge name left over
+    from before the engine switch) falls back to the engine default, with a warning.
+    """
+    engine = resolve_engine()
     env_name = VOICE_ENV.get(track)
+    candidate = None
     if env_name and os.getenv(env_name, "").strip():
-        return os.environ[env_name].strip()
-    configured = cfg(VOICE_CONFIG_KEY[track])
-    if isinstance(configured, str) and configured.strip():
-        return configured.strip()
-    return DEFAULT_VOICES[track]
+        candidate = os.environ[env_name].strip()
+    else:
+        configured = cfg(VOICE_CONFIG_KEY[track])
+        if isinstance(configured, str) and configured.strip():
+            candidate = configured.strip()
+    if candidate is None:
+        return DEFAULT_VOICES[engine][track]
+    voice = tts_lib.canonical_voice(engine, candidate)
+    if voice is None:
+        fallback = DEFAULT_VOICES[engine][track]
+        log.warning("Voice %r for %s is not a %s voice — using %s", candidate, track, engine, fallback)
+        return fallback
+    return voice
 
 
 def load_config() -> None:

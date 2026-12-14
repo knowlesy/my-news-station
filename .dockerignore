@@ -54,6 +54,8 @@ README.md
 assets/
 *.md
 CLAUDE.md
+# ...except the licence notice that must ship with the Phonon model
+!THIRD_PARTY_NOTICES.md
 
 # CI/CD
 .github/

@@ -27,7 +27,13 @@ ebooklib>=0.21
 segno>=1.6.6
 
 # ── Text-to-speech ───────────────────────────────────────────────
-edge-tts>=7.2.8
+# Phonon 31M (default engine), run locally; the model files are baked into the
+# image at build time. Pinned: a native extension, MIT OR Apache-2.0.
+# Linux wheels (cp39-abi3, manylinux2014 x86_64 + aarch64) exist for 0.8.5.
+ptts==0.8.5
+# Microsoft Edge online voices (optional engine). 7.2.8 now gets HTTP 403 from
+# Microsoft (seen 2026-12-14); 7.4.2 works.
+edge-tts>=7.4.2
 
 # ── Anthropic SDK (claude_api backend) ───────────────────────────
 anthropic>=2.20.0
