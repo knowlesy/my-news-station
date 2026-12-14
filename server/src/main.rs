@@ -124,6 +124,11 @@ struct AppConfig {
     voice_short: Option<String>,
     #[serde(default)]
     voice_long: Option<String>,
+    /// Speech engine: "phonon" (local Phonon 31M, default) or "edge"
+    /// (Microsoft Edge online voices). Voice names below belong to an engine;
+    /// a name that does not suit the active engine falls back to its default.
+    #[serde(default = "default_tts_engine")]
+    tts_engine: String,
     /// Voice for the news bulletin (None = scraper default).
     #[serde(default)]
     voice_bulletin: Option<String>,
@@ -358,6 +363,31 @@ fn default_timezone() -> String {
     "UTC".to_string()
 }
 
+fn default_tts_engine() -> String {
+    "phonon".to_string()
+}
+
+/// The engine name for a setting or query value; anything unknown is None.
+fn parse_tts_engine(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "phonon" => Some("phonon"),
+        "edge" => Some("edge"),
+        _ => None,
+    }
+}
+
+/// A voice name safe to hand to `tts.py` on a command line: letters (accents
+/// allowed), digits, hyphens and underscores, never a leading hyphen. Covers
+/// Edge names (`en-GB-SoniaNeural`) and Phonon names (`Freya`, `Elodie-Rose`).
+/// Whether the name suits the engine is decided by `tts.py`, which falls back
+/// to the engine's default voice.
+fn is_valid_voice_identifier(voice: &str) -> bool {
+    !voice.is_empty()
+        && voice.chars().count() <= 64
+        && !voice.starts_with('-')
+        && voice.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+}
+
 fn default_am_time() -> String {
     "06:00".to_string()
 }
@@ -449,6 +479,7 @@ impl Default for AppConfig {
             system_prompt: None,
             voice_short: None,
             voice_long: None,
+            tts_engine: default_tts_engine(),
             voice_bulletin: None,
             voice_ingest: None,
             sources_short: Vec::new(),
@@ -2483,25 +2514,38 @@ static PREVIEW_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Deserialize)]
 struct PreviewParams {
     voice: String,
+    /// "phonon" or "edge"; absent = the configured `tts_engine`.
+    engine: Option<String>,
 }
 
 /// `GET /api/tts/preview` — generates a short voice sample through the same
 /// TTS code the pipeline uses (`scraper/tts.py preview`) and streams the audio.
 async fn handle_tts_preview(
+    State(state): State<AppState>,
     Query(params): Query<PreviewParams>,
 ) -> impl IntoResponse {
     let voice = params.voice;
-    // Security check: only allow alphanumeric, hyphens, and underscores in voice
-    // name, and never a leading hyphen (it would read as a command-line option).
-    if voice.is_empty()
-        || voice.starts_with('-')
-        || !voice.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-    {
+    // Security check: only allow letters (accents too), digits, hyphens and
+    // underscores in the voice name, and never a leading hyphen (it would read
+    // as a command-line option). Accepts Phonon names like "Elodie-Rose".
+    if !is_valid_voice_identifier(&voice) {
         return (StatusCode::BAD_REQUEST, "Invalid voice identifier").into_response();
     }
+    let engine = match params.engine.as_deref() {
+        Some(e) => match parse_tts_engine(e) {
+            Some(e) => e,
+            None => return (StatusCode::BAD_REQUEST, "Invalid engine").into_response(),
+        },
+        None => parse_tts_engine(&effective_config(&state).cfg.tts_engine).unwrap_or("phonon"),
+    };
 
-    // Try to extract a clean name for a friendly prefix, e.g. "Sonia" or "Guy"
-    let clean_name = voice.split('-').last().unwrap_or(&voice).replace("Neural", "");
+    // A friendly name for the sample text: "Freya" for Phonon, "Sonia" or "Guy"
+    // from an Edge name like en-GB-SoniaNeural.
+    let clean_name = if engine == "edge" {
+        voice.split('-').last().unwrap_or(&voice).replace("Neural", "")
+    } else {
+        voice.clone()
+    };
     let text = format!("Hello! This is a preview of the {} voice.", clean_name);
 
     let count = PREVIEW_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
@@ -2524,11 +2568,12 @@ async fn handle_tts_preview(
         .to_path_buf();
     let tts_script = scraper_dir.join("tts.py");
 
-    info!("Generating TTS preview for voice: {} -> {:?}", voice, preview_path);
+    info!("Generating TTS preview for {} voice: {} -> {:?}", engine, voice, preview_path);
 
     let mut cmd = tokio::process::Command::new(&python_bin);
     cmd.arg(&tts_script)
         .arg("preview")
+        .arg("--engine").arg(engine)
         .arg("--voice").arg(&voice)
         .arg("--text").arg(&text)
         .arg("--out").arg(&preview_path)
@@ -3801,6 +3846,8 @@ mod tests {
         assert_eq!((cfg.bulletin_min_minutes, cfg.bulletin_max_minutes), (6, 15));
         assert!(cfg.personality_radio && cfg.personality_podcast && !cfg.personality_bulletin);
         assert_eq!(cfg.timezone, "UTC");
+        assert_eq!(cfg.tts_engine, "phonon", "Phonon is the default engine");
+        assert!(cfg.voice_short.is_none() && cfg.voice_bulletin.is_none(), "voices follow the engine default");
         assert!(cfg.bulletin_pm_enabled && !cfg.radio_pm_enabled);
         assert!(!cfg.podcast_pm_enabled && !cfg.ingest_pm_enabled);
         assert!(cfg.radio_am_enabled && cfg.bulletin_am_enabled);
@@ -3817,6 +3864,45 @@ mod tests {
         )
         .unwrap();
         assert!(old.enable_podcast);
+    }
+
+    #[test]
+    fn existing_installs_with_edge_voices_load_and_keep_their_names() {
+        // Upgrading: config.json has Edge voice names and no tts_engine. The
+        // names are kept as stored; the scraper falls back per engine.
+        let old: AppConfig = serde_json::from_str(
+            r#"{"rss_feeds": [], "medium_tags": [], "voice_short": "en-GB-SoniaNeural",
+                "voice_long": "en-US-GuyNeural", "voice_bulletin": "en-GB-RyanNeural"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.tts_engine, "phonon");
+        assert_eq!(old.voice_short.as_deref(), Some("en-GB-SoniaNeural"));
+        let edge: AppConfig = serde_json::from_str(
+            r#"{"rss_feeds": [], "medium_tags": [], "tts_engine": "edge"}"#,
+        )
+        .unwrap();
+        assert_eq!(edge.tts_engine, "edge");
+        assert_eq!(AppConfig::default().tts_engine, "phonon");
+    }
+
+    #[test]
+    fn preview_voice_identifier_accepts_phonon_and_edge_names() {
+        for ok in ["Freya", "Elodie-Rose", "Maeve", "Lucía-Sol", "Noémie", "en-GB-SoniaNeural",
+                   "en-US-AvaMultilingualNeural", "voice_1"] {
+            assert!(is_valid_voice_identifier(ok), "{ok} should be accepted");
+        }
+        for bad in ["", "-Freya", "--out", "a b", "Freya;rm", "../x", "a/b", "Freya\n", "a$b",
+                    &"x".repeat(65)] {
+            assert!(!is_valid_voice_identifier(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn preview_engine_names_parse() {
+        assert_eq!(parse_tts_engine("phonon"), Some("phonon"));
+        assert_eq!(parse_tts_engine(" Edge "), Some("edge"));
+        assert_eq!(parse_tts_engine("festival"), None);
+        assert_eq!(parse_tts_engine(""), None);
     }
 
     /// `Default` and the serde defaults must describe the same configuration,
