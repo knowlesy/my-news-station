@@ -83,7 +83,9 @@ export function renderPlaylist() {
     if (entry.epub) badgesHtml += '<span class="badge">📖 Book</span>';
     if (entry.tldr) badgesHtml += '<span class="badge">⚡ TLDR</span>';
     if (entry.radio) badgesHtml += '<span class="badge">📻 Radio</span>';
+    if (entry.bulletin) badgesHtml += '<span class="badge">📰 Bulletin</span>';
     if (entry.podcast) badgesHtml += '<span class="badge">🎧 Podcast</span>';
+    if (entry.ingest) badgesHtml += '<span class="badge">🧠 Explainer</span>';
 
     item.innerHTML = `
       <div class="playlist-item-meta">
@@ -127,6 +129,7 @@ export function selectDate(dateStr) {
   if (!entry) return;
 
   renderAudioPlayer('radio',   entry.radio,   dateStr, entry);
+  renderBulletinCard(entry.bulletin, dateStr, entry);
   renderAudioPlayer('podcast', entry.podcast, dateStr, entry);
   loadEpub(entry.epub, dateStr);
   loadTldrEpub(entry.tldr, dateStr);
@@ -146,15 +149,11 @@ export function selectDate(dateStr) {
   }
 }
 
-// ── Render an audio player card ──────────────────────────────────
-function renderAudioPlayer(type, filename, dateStr, entry) {
-  const contentEl = type === 'radio' ? $('radioContent') : $('podcastContent');
-  const label     = type === 'radio' ? 'Flash Briefing' : 'Full Podcast';
-
-  if (!filename) {
-    // Show regen button if an EPUB exists for this date (meaning sidecar should be present too)
-    const hasEpub = entry && entry.epub;
-    contentEl.innerHTML = `
+// ── Shared "not available" state with optional regen button ─────
+function unavailableHtml(type, label, dateStr, entry) {
+  // Show regen button if an EPUB exists for this date (meaning sidecar should be present too)
+  const hasEpub = entry && entry.epub;
+  return `
       <div class="unavailable-state">
         <div class="icon">🔇</div>
         <p>${label} not available for ${formatDate(dateStr)}</p>
@@ -174,6 +173,147 @@ function renderAudioPlayer(type, filename, dateStr, entry) {
         </p>` : `
         <p style="font-size:0.72rem;color:var(--ctp-overlay0)">Run the scraper to generate audio</p>`}
       </div>`;
+}
+
+const REGEN_BTN_STYLE = `padding:0 0.85rem; height:36px; font-size:0.78rem; font-weight:600;
+               background:var(--ctp-surface0); color:var(--ctp-text);
+               border:1px solid var(--ctp-surface1); border-radius:8px;
+               cursor:pointer; display:inline-flex; align-items:center; gap:0.4rem;
+               transition:background 0.15s;`;
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** Seconds -> m:ss (h:mm:ss past an hour). */
+function formatSeconds(sec) {
+  const total = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+/** Wire the thin progress bar under an <audio> element. */
+function wireProgress(audioId, fillId) {
+  const audio = $(audioId);
+  const fill  = $(fillId);
+  if (audio && fill) {
+    audio.addEventListener('timeupdate', () => {
+      if (audio.duration) {
+        fill.style.width = `${(audio.currentTime / audio.duration) * 100}%`;
+      }
+    });
+    audio.addEventListener('ended', () => { fill.style.width = '0%'; });
+  }
+}
+
+// ── Render the News Bulletin card ────────────────────────────────
+// `sidecar` is a file name like news-bulletin-<date>.json; the audio lives at
+// /media/<folder>/full.mp3 where folder = sidecar name without ".json".
+function renderBulletinCard(sidecar, dateStr, entry) {
+  const contentEl = $('bulletinContent');
+  contentEl.dataset.date = dateStr;
+
+  if (!sidecar) {
+    contentEl.innerHTML = unavailableHtml('bulletin', 'News Bulletin', dateStr, entry);
+    return;
+  }
+
+  const folder   = sidecar.replace(/\.json$/, '');
+  const audioUrl = `/media/${encodeURIComponent(folder)}/full.mp3`;
+
+  contentEl.innerHTML = `
+    <div class="audio-wrapper">
+      <audio id="audio-bulletin" controls preload="metadata" aria-label="News Bulletin audio player">
+        <source src="${audioUrl}" type="audio/mpeg" />
+        Your browser does not support the audio element.
+      </audio>
+      <div class="visualiser-bar">
+        <div class="visualiser-fill" id="fill-bulletin"></div>
+      </div>
+    </div>
+    <div class="player-actions">
+      <a href="${audioUrl}" download="${escapeHtml(folder)}.mp3" class="btn btn-download" aria-label="Download News Bulletin MP3">⬇ Download MP3</a>
+      <button id="regenBtn-bulletin"
+        onclick="triggerRegenAudio('${dateStr}', 'bulletin')"
+        title="Re-run LLM + TTS for this date (no full re-scrape)"
+        style="${REGEN_BTN_STYLE}"
+        onmouseover="this.style.background='var(--ctp-surface1)'"
+        onmouseout="this.style.background='var(--ctp-surface0)'">
+        🔁 Re-generate
+      </button>
+      <a href="/onair" class="btn" style="height:36px; font-size:0.78rem; text-decoration:none;">Open On Air ↗</a>
+    </div>
+    <div id="bulletinStories" style="font-size:0.74rem; color:var(--ctp-overlay1); margin-top:0.85rem;">Loading stories…</div>
+  `;
+  wireProgress('audio-bulletin', 'fill-bulletin');
+
+  loadBulletinStories(sidecar, dateStr);
+}
+
+async function loadBulletinStories(sidecar, dateStr) {
+  const contentEl = $('bulletinContent');
+  let data = null;
+  try {
+    const resp = await fetch(`/media/${encodeURIComponent(sidecar)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    data = await resp.json();
+  } catch (err) {
+    console.warn('Failed to load bulletin sidecar:', err);
+  }
+
+  // The user may have clicked another edition while we were fetching.
+  if (contentEl.dataset.date !== dateStr) return;
+  const box = $('bulletinStories');
+  if (!box) return;
+
+  const sections = Array.isArray(data?.sections) ? data.sections : [];
+  if (!sections.length) {
+    box.textContent = 'Story list unavailable.';
+    return;
+  }
+
+  const durationEl = $('bulletinDuration');
+  if (durationEl && data.duration) {
+    durationEl.textContent = `${formatSeconds(data.duration)} · ${sections.length} sections`;
+  }
+
+  box.innerHTML = '';
+  box.style.color = '';
+  const list = document.createElement('div');
+  list.className = 'story-list';
+  sections.forEach(sec => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'story-item';
+    row.title = 'Jump to this story';
+    const headline = document.createElement('span');
+    headline.className = 'story-headline';
+    headline.textContent = sec.headline || sec.file || 'Untitled';
+    const time = document.createElement('span');
+    time.className = 'story-time';
+    time.textContent = formatSeconds(sec.duration);
+    row.append(headline, time);
+    row.addEventListener('click', () => {
+      const audio = $('audio-bulletin');
+      if (!audio || typeof sec.start !== 'number') return;
+      audio.currentTime = sec.start;
+      audio.play().catch(() => {});
+    });
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+}
+
+// ── Render an audio player card ──────────────────────────────────
+function renderAudioPlayer(type, filename, dateStr, entry) {
+  const contentEl = type === 'radio' ? $('radioContent') : $('podcastContent');
+  const label     = type === 'radio' ? 'Flash Briefing' : 'Full Podcast';
+
+  if (!filename) {
+    contentEl.innerHTML = unavailableHtml(type, label, dateStr, entry);
     return;
   }
 
@@ -205,11 +345,7 @@ function renderAudioPlayer(type, filename, dateStr, entry) {
         id="regenBtn-${type}"
         onclick="triggerRegenAudio('${dateStr}', '${type}')"
         title="Re-run LLM + TTS for this date (no full re-scrape)"
-        style="padding:0 0.85rem; height:36px; font-size:0.78rem; font-weight:600;
-               background:var(--ctp-surface0); color:var(--ctp-text);
-               border:1px solid var(--ctp-surface1); border-radius:8px;
-               cursor:pointer; display:inline-flex; align-items:center; gap:0.4rem;
-               transition:background 0.15s;"
+        style="${REGEN_BTN_STYLE}"
         onmouseover="this.style.background='var(--ctp-surface1)'"
         onmouseout="this.style.background='var(--ctp-surface0)'">
         🔁 Re-generate
@@ -217,17 +353,7 @@ function renderAudioPlayer(type, filename, dateStr, entry) {
     </div>
   `;
 
-  // Wire up progress fill bar
-  const audio = $(audioId);
-  const fill  = $(fillId);
-  if (audio && fill) {
-    audio.addEventListener('timeupdate', () => {
-      if (audio.duration) {
-        fill.style.width = `${(audio.currentTime / audio.duration) * 100}%`;
-      }
-    });
-    audio.addEventListener('ended', () => { fill.style.width = '0%'; });
-  }
+  wireProgress(audioId, fillId);
 }
 
 // ── Refresh button ───────────────────────────────────────────────

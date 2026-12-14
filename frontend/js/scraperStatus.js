@@ -197,8 +197,8 @@ async function triggerRegenAudio(dateStr, type) {
 
   const qParams = new URLSearchParams({ date: dateStr });
   // Only regenerate the clicked target — audio tracks leave the other MP3
-  // untouched; epub rebuilds without any LLM call; tldr re-summarizes only.
-  if (['radio', 'podcast', 'epub', 'tldr'].includes(type)) qParams.set('track', type);
+  // untouched (the bulletin voice/sources come from server config); epub rebuilds without any LLM call; tldr re-summarizes only.
+  if (['radio', 'bulletin', 'podcast', 'epub', 'tldr'].includes(type)) qParams.set('track', type);
   qParams.set('voice_short', $('voiceShortSelect').value);
   qParams.set('voice_long', $('voiceLongSelect').value);
   if (shortSources.length) qParams.set('short_sources', shortSources.join(','));

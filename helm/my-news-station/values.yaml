@@ -1,0 +1,141 @@
+# ── My News Station chart values ─────────────────────────────────
+# Every value below is the default. Defaults contain no real names,
+# paths, IDs or secrets.
+
+# Override the generated resource names.
+nameOverride: ""
+# Fixed base name for every resource (default: <release>-my-news-station).
+fullnameOverride: ""
+
+image:
+  # Same image runs the web server and the scraper CronJobs.
+  repository: ghcr.io/knowlesy/my-news-station
+  tag: latest
+  # Always: with a :latest tag, IfNotPresent pins whatever the node cached.
+  pullPolicy: Always
+
+# Pull secrets for a private registry, e.g. [{name: ghcr-pull-secret}].
+imagePullSecrets: []
+
+# Scrape runner.
+#   local: the server's internal scheduler runs the scraper itself.
+#   k8s:   the server launches Jobs from the CronJobs below (creates a
+#          ServiceAccount, Role and RoleBinding; sets SCRAPE_RUNNER=k8s).
+runner: local
+
+# IANA time zone for the CronJob schedules (spec.timeZone, needs Kubernetes 1.27+).
+timezone: "UTC"
+
+schedule:
+  # Cron expression for the morning run (RUN_SLOT=am).
+  am: "0 6 * * *"
+  # Cron expression for the afternoon run (RUN_SLOT=pm).
+  pm: "30 12 * * *"
+  # Set false to skip creating the pm CronJob.
+  pmEnabled: true
+
+# Deployment config, rendered as JSON into a ConfigMap and mounted read-only at
+# /app/deploy-config.json (env DEPLOY_CONFIG) in the server and every scraper pod.
+# Any config field may be set here, e.g.:
+#   enable_bulletin: true
+#   timezone: "Europe/London"
+# Every key listed shows as "Set by deployment" in the UI and wins at startup
+# (UI edits become in-memory overrides until restart). Empty = nothing rendered.
+settings: {}
+
+# Optional seed for config.json. Only used when the data volume has no
+# config.json yet; UI edits on the volume always win. Give a map (rendered as
+# JSON) or a JSON string. Empty = no ConfigMap. See k8s/seed-config.example.json.
+seedConfig: {}
+
+secrets:
+  # Name of a pre-created Secret (see docs/helm.md). Takes precedence over create.
+  existingSecret: ""
+  # Create a Secret from `values` below. Prefer existingSecret so secrets stay
+  # out of values files and Helm release history.
+  create: false
+  # Only used when create is true. Allowed keys: LLM_BACKEND, GOOGLE_AI_KEY,
+  # ANTHROPIC_API_KEY, CLAUDE_MODEL, GEMINI_MODEL, NTFY_TOPIC, NTFY_TOKEN,
+  # DROPBOX_APP_KEY, DROPBOX_APP_SECRET, DROPBOX_REFRESH_TOKEN.
+  values: {}
+  # With neither existingSecret nor create, no Secret is referenced at all.
+  # When one is used, every key is referenced with optional: true.
+
+persistence:
+  # Generated media (EPUB, MP3, sidecars), mounted at /app/data.
+  media:
+    enabled: true
+    # Adopt an existing claim (e.g. news-data-pvc from the plain manifests).
+    existingClaim: ""
+    size: 20Gi
+    accessMode: ReadWriteOnce
+    # "" = cluster default storage class.
+    storageClass: ""
+  # Claude CLI OAuth tokens, mounted at /root/.claude.
+  claudeCreds:
+    enabled: true
+    # Adopt an existing claim (e.g. claude-creds-pvc).
+    existingClaim: ""
+    size: 128Mi
+    accessMode: ReadWriteOnce
+    storageClass: ""
+
+service:
+  # ClusterIP or NodePort.
+  type: ClusterIP
+  # Service port (container listens on 3000).
+  port: 80
+  # Only used when type is NodePort (30000-32767); empty = auto-assigned.
+  nodePort: ""
+  annotations: {}
+
+# Server (web) pod.
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+livenessProbe:
+  httpGet:
+    path: /api/media
+    port: 3000
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /api/media
+    port: 3000
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+podSecurityContext:
+  fsGroup: 1000
+
+# Scraper CronJob pods.
+scraper:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 3Gi
+  # Kill a run after this many seconds (90 minutes).
+  activeDeadlineSeconds: 5400
+  backoffLimit: 2
+  # Delete finished Jobs after 24h.
+  ttlSecondsAfterFinished: 86400
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+
+# Extra environment variables for the server container (list of EnvVar maps).
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,93 @@
+{{- define "mns.cronjob" -}}
+{{- $root := .root -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "mns.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: scraper
+spec:
+  schedule: {{ .schedule | quote }}
+  timeZone: {{ $root.Values.timezone | quote }}
+  successfulJobsHistoryLimit: {{ $root.Values.scraper.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ $root.Values.scraper.failedJobsHistoryLimit }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: {{ $root.Values.scraper.backoffLimit }}
+      activeDeadlineSeconds: {{ $root.Values.scraper.activeDeadlineSeconds }}
+      ttlSecondsAfterFinished: {{ $root.Values.scraper.ttlSecondsAfterFinished }}
+      template:
+        metadata:
+          labels:
+            app: news-scraper
+            app.kubernetes.io/name: {{ include "mns.name" $root }}
+            app.kubernetes.io/instance: {{ $root.Release.Name }}
+            app.kubernetes.io/component: scraper
+          annotations:
+            checksum/deploy-config: {{ $root.Values.settings | toJson | sha256sum }}
+        spec:
+          restartPolicy: OnFailure
+          {{- with $root.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: scraper
+              image: {{ include "mns.image" $root | quote }}
+              imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+              command:
+                - sh
+                - -c
+                - |
+                  Xvfb :99 -screen 0 1920x1080x24 -ac &>/dev/null &
+                  sleep 2
+                  echo "Starting scraper — $(date)"
+                  python /app/scraper/scraper.py
+                  EXIT_CODE=$?
+                  echo "Scraper finished with exit code $EXIT_CODE"
+                  exit $EXIT_CODE
+              env:
+                - name: DISPLAY
+                  value: ":99"
+                - name: DATA_DIR
+                  value: /app/data
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+                - name: RUN_SLOT
+                  value: {{ .slot | quote }}
+                - name: STATION_CONFIG_URL
+                  value: {{ printf "http://%s.%s.svc/api/config" (include "mns.fullname" $root) $root.Release.Namespace | quote }}
+                {{- if include "mns.deployConfigEnabled" $root }}
+                - name: DEPLOY_CONFIG
+                  value: /app/deploy-config.json
+                {{- end }}
+                {{- include "mns.secretEnv" $root | nindent 16 }}
+              volumeMounts:
+                {{- include "mns.volumeMounts" $root | nindent 16 }}
+              resources:
+                {{- toYaml $root.Values.scraper.resources | nindent 16 }}
+          {{- with include "mns.volumes" $root }}
+          volumes:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- with $root.Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $root.Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $root.Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end -}}
+{{ include "mns.cronjob" (dict "root" . "name" (printf "%s-scraper" (include "mns.fullname" .)) "schedule" .Values.schedule.am "slot" "am") }}
+{{- if .Values.schedule.pmEnabled }}
+---
+{{ include "mns.cronjob" (dict "root" . "name" (printf "%s-scraper-pm" (include "mns.fullname" .)) "schedule" .Values.schedule.pm "slot" "pm") }}
+{{- end }}

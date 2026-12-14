@@ -1,0 +1,6 @@
+apiVersion: v2
+name: my-news-station
+description: My News Station - web server, scheduled scraper CronJobs and storage
+type: application
+version: 0.1.0
+appVersion: "latest"

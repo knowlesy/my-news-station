@@ -1,0 +1,29 @@
+{{- if include "mns.seedEnabled" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mns.fullname" . }}-seed-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+data:
+  seed-config.json: |
+    {{- if kindIs "string" .Values.seedConfig }}
+    {{- .Values.seedConfig | nindent 4 }}
+    {{- else }}
+    {{- .Values.seedConfig | toPrettyJson | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if include "mns.deployConfigEnabled" . }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mns.fullname" . }}-deploy-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+data:
+  deploy-config.json: |
+    {{- .Values.settings | toPrettyJson | nindent 4 }}
+{{- end }}

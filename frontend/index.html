@@ -398,6 +398,7 @@
       border-radius: 16px 16px 0 0;
     }
     .player-card.radio::before   { background: linear-gradient(90deg, var(--ctp-peach), var(--ctp-yellow)); }
+    .player-card.bulletin::before { background: linear-gradient(90deg, var(--ctp-teal), var(--ctp-sky)); }
     .player-card.podcast::before { background: linear-gradient(90deg, var(--ctp-mauve), var(--ctp-blue)); }
 
     .player-card:hover {
@@ -426,6 +427,7 @@
       margin-bottom: 0.4rem;
     }
     .player-type.radio   { background: color-mix(in srgb, var(--ctp-peach)  20%, transparent); color: var(--ctp-peach); }
+    .player-type.bulletin { background: color-mix(in srgb, var(--ctp-teal) 20%, transparent); color: var(--ctp-teal); }
     .player-type.podcast { background: color-mix(in srgb, var(--ctp-mauve) 20%, transparent); color: var(--ctp-mauve); }
 
     .player-title { font-size: 1rem; font-weight: 600; color: var(--ctp-text); line-height: 1.3; }
@@ -689,6 +691,52 @@
       from { opacity: 0; transform: translateY(-8px); }
       to { opacity: 1; transform: translateY(0); }
     }
+
+    /* Bulletin story list */
+    .story-list { display: flex; flex-direction: column; gap: 0.25rem; max-height: 220px; overflow-y: auto; margin-top: 0.85rem; }
+    .story-item {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem;
+      width: 100%; padding: 0.35rem 0.55rem; text-align: left;
+      background: var(--ctp-surface0); border: 1px solid transparent; border-radius: 6px;
+      color: var(--ctp-subtext1); font-size: 0.76rem;
+    }
+    .story-item:hover { background: var(--ctp-surface1); color: var(--ctp-text); transform: none; }
+    .story-item .story-headline { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .story-item .story-time { font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; color: var(--ctp-overlay1); flex-shrink: 0; }
+
+    /* "Set by deployment" badges */
+    .deploy-badge {
+      display: inline-flex; align-items: center; gap: 0.2rem; vertical-align: middle;
+      margin: 0 0.35rem; padding: 0.05rem 0.45rem; border-radius: 10px;
+      font-size: 0.62rem; font-weight: 600; white-space: nowrap; cursor: help;
+      background: color-mix(in srgb, var(--ctp-blue) 18%, transparent); color: var(--ctp-blue);
+    }
+    .deploy-badge.overridden { background: color-mix(in srgb, var(--ctp-yellow) 18%, transparent); color: var(--ctp-yellow); }
+    .deploy-revert {
+      background: none; border: none; padding: 0; font-size: inherit; font-weight: 600;
+      color: inherit; text-decoration: underline; cursor: pointer;
+    }
+
+    /* Schedule grid */
+    .sched-row {
+      display: grid; grid-template-columns: minmax(120px, 1fr) minmax(150px, 1.2fr) minmax(150px, 1.2fr);
+      gap: 0.5rem; align-items: center; padding: 0.4rem 0; border-bottom: 1px solid var(--ctp-surface0);
+    }
+    .sched-name { font-size: 0.78rem; color: var(--ctp-text); }
+    .sched-slot { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+    .sched-toggle { display: flex; align-items: center; gap: 0.35rem; font-size: 0.74rem; color: var(--ctp-subtext1); cursor: pointer; }
+    .sched-slot input[type="time"], .modal-field {
+      height: 30px; background: var(--ctp-base); border: 1px solid var(--ctp-surface0);
+      color: var(--ctp-text); border-radius: 6px; padding: 0 0.4rem; font-size: 0.78rem;
+      outline: none; font-family: monospace;
+    }
+    .sched-slot input[type="time"] { width: 96px; }
+    .modal-help { font-size: 0.68rem; color: var(--ctp-surface2); margin-top: 0.35rem; line-height: 1.4; }
+    .modal-help code { font-family: monospace; color: var(--ctp-subtext0); }
+    @media (max-width: 600px) {
+      .sched-row { grid-template-columns: 1fr 1fr; }
+      .sched-name { grid-column: 1 / -1; font-weight: 600; }
+    }
   </style>
 </head>
 <body>
@@ -710,6 +758,8 @@
       </div>
 
       <div class="header-controls">
+        <a href="/onair" class="btn" id="onAirLink" title="Open the On Air player" aria-label="Open On Air" style="text-decoration:none;">📻 On Air</a>
+
         <button id="optionsBtn" class="btn" title="Open Global Settings & Sources" aria-label="Open settings" style="background:var(--ctp-surface0); border:1px solid var(--ctp-surface1); color:var(--ctp-text);">
           ⚙️ Settings
         </button>
@@ -776,22 +826,28 @@
           </div>
         </div>
 
-        <!-- Daily Run Time + Storage Retention -->
+        <!-- Schedule + Storage Retention -->
         <div>
           <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">SCHEDULE &amp; STORAGE</div>
-          <div style="display:flex; gap:1.25rem; align-items:center; flex-wrap:wrap;">
-            <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
-              Daily run at
-              <input type="time" id="dailyRunTimeInput" value="06:00" style="height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; padding:0 0.5rem; font-size:0.8rem; outline:none; font-family:monospace;">
-            </label>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.4rem;">
+            <label for="timezoneSelect" style="font-size:0.78rem; color:var(--ctp-text);">Time zone</label>
+            <select id="timezoneSelect" style="height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; font-size:0.75rem; padding:0 1.6rem 0 0.5rem; outline:none;">
+              <option value="UTC">UTC</option>
+            </select>
+          </div>
+          <div id="scheduleK8sNote" style="display:none; font-size:0.68rem; color:var(--ctp-yellow); background:var(--ctp-base); border:1px solid var(--ctp-surface0); border-radius:6px; padding:0.45rem 0.6rem; line-height:1.45; margin-bottom:0.4rem;">
+            ⓘ Run times come from the CronJob schedules in the deployment. Only the on/off switches apply here.
+          </div>
+          <div id="scheduleGrid"><!-- Rendered by settings.js --></div>
+          <div style="display:flex; gap:1.25rem; align-items:center; flex-wrap:wrap; margin-top:0.6rem;">
             <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
               Keep editions for
               <input type="number" id="cleanupDaysInput" min="1" max="365" value="10" style="width:54px; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; padding:0 0.4rem; font-size:0.8rem; outline:none; text-align:center;">
               days
             </label>
           </div>
-          <div style="font-size:0.68rem; color:var(--ctp-surface2); margin-top:0.35rem; line-height:1.4;">
-            Run time is UTC (in Kubernetes, keep the CronJob schedule in sync). Older EPUBs/MP3s are deleted by the cleanup task — retention changes apply within 6 hours, no restart needed.
+          <div class="modal-help">
+            Each track runs at its own morning / afternoon time in the chosen time zone. Older EPUBs/MP3s are deleted by the cleanup task — retention changes apply within 6 hours, no restart needed.
           </div>
         </div>
 
@@ -810,7 +866,7 @@
         <div>
           <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">AI &amp; OUTPUTS</div>
           <div style="display:flex; flex-direction:column; gap:0.4rem;">
-            <div style="display:flex; align-items:center; gap:0.5rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.8rem; flex:1;">
                 <input type="checkbox" id="enableRadioCheckbox" style="width:15px; height:15px; cursor:pointer;">
                 📻 Flash briefing
@@ -822,7 +878,19 @@
                 <option value="claude_cli">Claude CLI</option>
               </select>
             </div>
-            <div style="display:flex; align-items:center; gap:0.5rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+              <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.8rem; flex:1;">
+                <input type="checkbox" id="enableBulletinCheckbox" style="width:15px; height:15px; cursor:pointer;">
+                📰 News Bulletin
+              </label>
+              <select id="llmBulletinSelect" style="height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; font-size:0.72rem; padding:0 0.4rem; outline:none;">
+                <option value="">Default backend</option>
+                <option value="gemini">Gemini</option>
+                <option value="claude_api">Claude API</option>
+                <option value="claude_cli">Claude CLI</option>
+              </select>
+            </div>
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.8rem; flex:1;">
                 <input type="checkbox" id="enablePodcastCheckbox" style="width:15px; height:15px; cursor:pointer;">
                 🎧 Full podcast
@@ -834,7 +902,7 @@
                 <option value="claude_cli">Claude CLI</option>
               </select>
             </div>
-            <div style="display:flex; align-items:center; gap:0.5rem;">
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.8rem; flex:1;">
                 <input type="checkbox" id="enableTldrCheckbox" style="width:15px; height:15px; cursor:pointer;">
                 ⚡ TLDR digest
@@ -850,6 +918,7 @@
           <div style="font-size:0.68rem; color:var(--ctp-surface2); margin-top:0.35rem; line-height:1.4;">
             ⓘ Unticked outputs are skipped on the daily run — zero LLM cost for them. Outputs sharing a backend share one LLM call.
             "Default backend" = the server's LLM_BACKEND setting. You can still rebuild a disabled output on demand from its card.
+            Defaults: flash briefing on, news bulletin off, full podcast off.
           </div>
         </div>
 
@@ -869,11 +938,12 @@
               <span style="width:70px; flex-shrink:0;">Topic</span>
               <input type="text" id="ntfyTopicInput" placeholder="my-news-alerts" style="flex:1; height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; padding:0 0.5rem; font-size:0.75rem; outline:none; font-family:monospace;">
             </label>
-            <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
+            <div style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text); flex-wrap:wrap;">
               <span style="width:70px; flex-shrink:0;">Token</span>
-              <input type="password" id="ntfyTokenInput" placeholder="tk_… or user:password (optional)" style="flex:1; height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; padding:0 0.5rem; font-size:0.75rem; outline:none; font-family:monospace;">
+              <span id="ntfyTokenStatus" style="font-size:0.75rem;">Not set</span>
+              <span style="font-size:0.68rem; color:var(--ctp-subtext0); flex:1; min-width:120px;">set NTFY_TOKEN in the Secret</span>
               <button id="ntfyTestBtn" class="btn" type="button" style="background:var(--ctp-surface0); color:var(--ctp-text); height:30px; font-size:0.72rem; padding:0 0.7rem; white-space:nowrap;">Send test</button>
-            </label>
+            </div>
 
             <!-- Shown only when NTFY_* env vars are set on the server pod -->
             <div id="ntfyEnvLockNote" style="display:none; font-size:0.68rem; color:var(--ctp-yellow); background:var(--ctp-base); border:1px solid var(--ctp-surface0); border-radius:6px; padding:0.45rem 0.6rem; line-height:1.45;"></div>
@@ -925,6 +995,83 @@
               <li>Open the catalog: newest editions are listed first; pick one to download it straight to the device</li>
             </ol>
             <div style="margin-top:0.35rem;">Also works in KOReader, Calibre, Moon+ Reader, or any OPDS 1.2 client. The catalog serves an image-free edition sized for e-ink; the dashboard download keeps images.</div>
+          </div>
+        </div>
+
+        <!-- Dropbox -->
+        <div>
+          <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">DROPBOX</div>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            <div id="dropboxStatus" style="flex:1; min-width:180px; font-size:0.74rem; color:var(--ctp-subtext0); line-height:1.45;">…</div>
+            <button id="dropboxTestBtn" class="btn" type="button" style="height:30px; font-size:0.72rem; padding:0 0.7rem;">Test connection</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text); margin-top:0.5rem;">
+            <span style="flex-shrink:0;">Folder</span>
+            <input type="text" id="dropboxFolderInput" placeholder="audio" class="modal-field" style="flex:1; min-width:0;">
+          </label>
+          <div style="display:flex; flex-direction:column; gap:0.3rem; margin-top:0.5rem;">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="dropboxRadioModalCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              📻 Save Flash briefing to Dropbox
+            </label>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="dropboxBulletinModalCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              📰 Save News Bulletin to Dropbox
+            </label>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="dropboxPodcastModalCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              🎧 Save Full podcast to Dropbox
+            </label>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="dropboxIngestModalCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              🧠 Save Explainer to Dropbox
+            </label>
+          </div>
+          <div class="modal-help">
+            ⓘ The folder is a path inside the Dropbox app folder for audio copies. Copies older than "Keep editions for" days are deleted from Dropbox too.
+            Each track's "Save to Dropbox" also lives in its card's settings drawer.
+          </div>
+        </div>
+
+        <!-- Labs -->
+        <div>
+          <div style="font-weight:600; font-size:0.75rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; letter-spacing:0.05em;">LABS — BETA FEATURES, ALL OFF BY DEFAULT</div>
+          <div style="display:flex; flex-direction:column; gap:0.5rem;">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="labsIngestEnabledCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              🧠 Ingest daily briefing
+            </label>
+            <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
+              <span style="width:70px; flex-shrink:0;">Source path</span>
+              <input type="text" id="labsIngestPathInput" placeholder="dropbox://inbox/{yyyy}-{mm}-{dd}-{slot}.md" class="modal-field" style="flex:1; min-width:0;">
+            </label>
+            <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--ctp-text);">
+              <span style="width:70px; flex-shrink:0;">Voice</span>
+              <select id="voiceIngestSelect" style="flex:1; min-width:0; height:30px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; font-size:0.75rem; padding:0 1.6rem 0 0.5rem; outline:none;">
+                  <option value="en-GB-SoniaNeural">🇬🇧 Sonia (Female)</option>
+                  <option value="en-GB-RyanNeural">🇬🇧 Ryan (Male)</option>
+                  <option value="en-GB-LibbyNeural">🇬🇧 Libby (Female)</option>
+                  <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
+                  <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
+                  <option value="en-US-GuyNeural">🇺🇸 Guy (Male)</option>
+                  <option value="en-US-BrianNeural">🇺🇸 Brian (Male)</option>
+                  <option value="en-AU-NatashaNeural">🇦🇺 Natasha (Female)</option>
+                  <option value="en-AU-WilliamNeural">🇦🇺 William (Male)</option>
+              </select>
+            </label>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="labsIngestNotifyCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              Notify via ntfy when the file is missing
+            </label>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-size:0.78rem;">
+              <input type="checkbox" id="dropboxIngestCheckbox" style="width:15px; height:15px; cursor:pointer;">
+              Save to Dropbox
+            </label>
+          </div>
+          <div class="modal-help">
+            ⓘ Reads a Markdown file word for word — no AI call — and shows it on On Air as the Explainer.
+            Path tokens: <code>{yyyy}</code> <code>{mm}</code> <code>{dd}</code> <code>{slot}</code> (am / pm).
+            Use <code>dropbox://…</code> for a file in the Dropbox app folder; local paths are inside the data volume.
           </div>
         </div>
 
@@ -1086,6 +1233,17 @@
               <!-- Dynamic checkboxes rendered here -->
             </div>
           </div>
+
+          <!-- Personality + Dropbox -->
+          <div style="display:flex; flex-direction:column; gap:0.45rem;">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="personalityRadioCheckbox" style="cursor:pointer; width:14px; height:14px;"> Show personality
+            </label>
+            <div style="font-size:0.68rem; color:var(--ctp-surface2); line-height:1.4; margin-top:-0.2rem;">On = the Show structure &amp; personality prompt; off = plain neutral summary</div>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="dropboxRadioCheckbox" style="cursor:pointer; width:14px; height:14px;"> Save to Dropbox
+            </label>
+          </div>
         </div>
 
         <div id="radioContent">
@@ -1096,7 +1254,99 @@
         </div>
       </div>
 
-      <!-- Long Podcast -->
+      <!-- News Bulletin -->
+      <div class="player-card bulletin" id="bulletinCard">
+        <div class="player-header" style="display:flex; justify-content:space-between; align-items:flex-start; width:100%;">
+          <div class="player-meta">
+            <span class="player-type bulletin">📰 News Bulletin</span>
+            <div class="player-title">Headlines by Section</div>
+            <div class="player-duration" id="bulletinDuration">Medium-length audio · stories by section</div>
+          </div>
+          <button class="btn-cog" onclick="toggleCardSettings('bulletin')" aria-label="Configure News Bulletin Settings">⚙️</button>
+        </div>
+
+        <!-- Collapsible settings drawer -->
+        <div id="bulletinSettings" class="card-settings-drawer" style="display:none; margin:0.75rem 0; padding:0.85rem; background:var(--ctp-mantle); border-radius:8px; font-size:0.8rem; flex-direction:column; gap:0.75rem;">
+          <div style="font-weight:600; color:var(--ctp-text); border-bottom:1px solid var(--ctp-surface0); padding-bottom:0.4rem; margin-bottom:0.25rem;">📰 News Bulletin Settings</div>
+
+          <!-- Voice selection and preview -->
+          <div>
+            <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">VOICE MODEL</div>
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+              <select id="voiceBulletinSelect" style="flex:1; min-width:0; padding: 0.25rem 0.5rem; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
+                <option value="en-GB-RyanNeural" selected>🇬🇧 Ryan (Male)</option>
+                <option value="en-GB-SoniaNeural">🇬🇧 Sonia (Female)</option>
+                <option value="en-GB-LibbyNeural">🇬🇧 Libby (Female)</option>
+                <option value="en-US-AriaNeural">🇺🇸 Aria (Female)</option>
+                <option value="en-US-JennyNeural">🇺🇸 Jenny (Female)</option>
+                <option value="en-US-GuyNeural">🇺🇸 Guy (Male)</option>
+                <option value="en-US-BrianNeural">🇺🇸 Brian (Male)</option>
+                <option value="en-AU-NatashaNeural">🇦🇺 Natasha (Female)</option>
+                <option value="en-AU-WilliamNeural">🇦🇺 William (Male)</option>
+              </select>
+              <button onclick="playVoiceSample('bulletin')" class="btn" style="height:32px; padding:0 0.75rem; font-size:0.75rem; border-radius:6px; background:var(--ctp-surface0); border:1px solid var(--ctp-surface1); color:var(--ctp-text); cursor:pointer; font-weight:500;" onmouseover="this.style.background='var(--ctp-surface1)'" onmouseout="this.style.background='var(--ctp-surface0)'">▶ Example</button>
+            </div>
+          </div>
+
+          <!-- Source curation selection -->
+          <div>
+            <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.4rem; font-weight:600; letter-spacing: 0.05em;">INCLUDED SOURCES</div>
+            <div style="margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.4rem; font-size: 0.75rem;">
+              <label style="display:flex; align-items:center; gap:0.4rem; color:var(--ctp-text); cursor:pointer; font-weight:600;">
+                <input type="checkbox" id="selectAllBulletin" style="cursor:pointer; width:14px; height:14px;"> Select All
+              </label>
+            </div>
+            <div id="bulletinSourcesContainer" style="display:flex; flex-direction:column; gap:0.45rem; max-height:120px; overflow-y:auto; padding-right:4px; border:1px solid var(--ctp-surface0); border-radius:6px; padding:0.5rem; background:var(--ctp-base);">
+              <!-- Dynamic checkboxes rendered here -->
+            </div>
+            <div style="font-size:0.68rem; color:var(--ctp-surface2); line-height:1.4; margin-top:0.3rem;">Left at its default, the bulletin uses every non-Medium source. Medium tags are only included if ticked.</div>
+          </div>
+
+          <!-- LLM backend -->
+          <div>
+            <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">LLM BACKEND</div>
+            <select id="llmBulletinDrawerSelect" style="width:100%; padding: 0.25rem 0.5rem; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
+              <option value="">Default backend</option>
+              <option value="gemini">Gemini</option>
+              <option value="claude_api">Claude API</option>
+              <option value="claude_cli">Claude CLI</option>
+            </select>
+          </div>
+
+          <!-- Length -->
+          <div>
+            <div style="font-size:0.7rem; color:var(--ctp-subtext0); margin-bottom:0.3rem; font-weight:600; letter-spacing: 0.05em;">LENGTH (MINUTES)</div>
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.78rem; color:var(--ctp-text);">
+              <label style="display:flex; align-items:center; gap:0.35rem;">Min
+                <input type="number" id="bulletinMinInput" min="1" max="60" value="6" style="width:56px; text-align:center; padding:0 0.3rem; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
+              </label>
+              <label style="display:flex; align-items:center; gap:0.35rem;">Max
+                <input type="number" id="bulletinMaxInput" min="1" max="60" value="15" style="width:56px; text-align:center; padding:0 0.3rem; height:32px; background:var(--ctp-base); border:1px solid var(--ctp-surface0); color:var(--ctp-text); border-radius:6px; outline:none;">
+              </label>
+              <span style="font-size:0.68rem; color:var(--ctp-surface2);">about 150 words a minute</span>
+            </div>
+          </div>
+
+          <!-- Personality + Dropbox -->
+          <div style="display:flex; flex-direction:column; gap:0.45rem;">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="personalityBulletinCheckbox" style="cursor:pointer; width:14px; height:14px;"> Show personality
+            </label>
+            <div style="font-size:0.68rem; color:var(--ctp-surface2); line-height:1.4; margin-top:-0.2rem;">On = the Show structure &amp; personality prompt; off = plain neutral summary</div>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="dropboxBulletinCheckbox" style="cursor:pointer; width:14px; height:14px;"> Save to Dropbox
+            </label>
+          </div>
+        </div>
+
+        <div id="bulletinContent">
+          <div class="unavailable-state">
+            <div class="icon">🔇</div>
+            <p>Select an edition above to load audio</p>
+          </div>
+        </div>
+      </div>
+
       <!-- Long Podcast -->
       <div class="player-card podcast" id="podcastCard">
         <div class="player-header" style="display:flex; justify-content:space-between; align-items:flex-start; width:100%;">
@@ -1139,6 +1389,17 @@
             <div id="longSourcesContainer" style="display:flex; flex-direction:column; gap:0.45rem; max-height:120px; overflow-y:auto; padding-right:4px; border:1px solid var(--ctp-surface0); border-radius:6px; padding:0.5rem; background:var(--ctp-base);">
               <!-- Dynamic checkboxes rendered here -->
             </div>
+          </div>
+
+          <!-- Personality + Dropbox -->
+          <div style="display:flex; flex-direction:column; gap:0.45rem;">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="personalityPodcastCheckbox" style="cursor:pointer; width:14px; height:14px;"> Show personality
+            </label>
+            <div style="font-size:0.68rem; color:var(--ctp-surface2); line-height:1.4; margin-top:-0.2rem;">On = the Show structure &amp; personality prompt; off = plain neutral summary</div>
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--ctp-text); font-weight:600; font-size:0.78rem;">
+              <input type="checkbox" id="dropboxPodcastCheckbox" style="cursor:pointer; width:14px; height:14px;"> Save to Dropbox
+            </label>
           </div>
         </div>
 

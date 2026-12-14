@@ -11,7 +11,7 @@
 # ═══════════════════════════════════════════════════════════════════
 
 # ── Stage 1: Compile Rust web server ────────────────────────────────────────
-FROM rust:1.97-slim-bookworm AS rust-builder
+FROM rust:1.99-slim-bookworm AS rust-builder
 
 WORKDIR /build
 
@@ -41,12 +41,12 @@ RUN touch src/main.rs && cargo build --release
 #                    requirements.txt must resolve on this version;
 #                    local dev runs 3.14, so the two are not the same.
 #                    (Was jammy/3.10, which capped scikit-learn at 1.7.x.)
-#   • Node.js 18
+#   • Node.js — replaced below with the current LTS (24) from NodeSource
 #   • Chromium + all system dependencies
 #
 # The image removes /usr/lib/python3.12/EXTERNALLY-MANAGED, so PEP 668
 # does not block `pip install` into the system interpreter below.
-FROM mcr.microsoft.com/playwright/python:v1.61.0-noble
+FROM mcr.microsoft.com/playwright/python:v1.66.0-noble
 
 # Build identity — passed via --build-arg from CI, surfaced at /api/version
 ARG GIT_SHA=dev
@@ -67,10 +67,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Ubuntu 24.04's 64-bit time_t transition renamed this; the old name is
     # now a virtual package with no install candidate and fails the build.
     libasound2t64 \
+    # ffmpeg — joins sectioned audio (News Bulletin, Labs ingest) into full.mp3
+    # and measures clip durations with ffprobe. Playwright's bundled ffmpeg is
+    # a browser-only build, so the distro package is installed explicitly.
+    ffmpeg \
     # Misc utilities
     curl \
     ca-certificates \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
