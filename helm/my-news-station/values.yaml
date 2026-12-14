@@ -93,7 +93,9 @@ service:
 # Server (web) pod.
 # Memory leaves room for a Phonon voice preview: Settings' play button runs
 # tts.py in this pod, and one preview peaks around 350 MB resident (measured on
-# a Mac, CPU path). Several previews at once need more.
+# a Mac, CPU path). Several previews at once need more. With `runner: local`
+# the scraper (Chromium plus Phonon, about 450 MB more) also runs inside this
+# pod: raise the limit (about 3Gi, like scraper.resources) or use `runner: k8s`.
 resources:
   requests:
     cpu: 100m

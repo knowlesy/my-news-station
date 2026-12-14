@@ -58,7 +58,9 @@ Resources: a 2-minute bulletin with Freya (f32) peaked at about 470 MB resident
 and used about 20 CPU-seconds on an Apple M3. The home-lab CPU timing has not been
 measured; the scraper's `resources` already leave room (3 Gi / 2 CPU). The server
 pod runs the Settings voice preview (about 350 MB each), so its memory limit
-defaults to 1 Gi. The image grows by roughly 110 MB for the model and voices.
+defaults to 1 Gi. With `runner: local` the scraper also runs inside the server
+pod (Chromium plus about 450 MB for Phonon), so raise `resources.limits.memory`
+to about 3 Gi or use `runner: k8s`. The image grows by roughly 110 MB for the model and voices.
 
 ## Settings, the ConfigMap and "Set by deployment"
 
