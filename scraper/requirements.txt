@@ -1,28 +1,28 @@
 # ═══════════════════════════════════════════════════════════════════
 # Daily News Media Station — Python Dependencies
-# Flexible pins for Python 3.14 / macOS ARM64 compatibility
+# Floors at the versions verified on Python 3.12 (the image's interpreter).
 # ═══════════════════════════════════════════════════════════════════
 
 # ── Browser automation & stealth ─────────────────────────────────
-playwright>=1.44.0
-playwright-stealth>=1.0.6
+playwright>=1.66.0
+playwright-stealth>=2.0.3
 
 # ── Content extraction ───────────────────────────────────────────
 # trafilatura 2.x has relaxed lxml requirements + Python 3.14 support
-trafilatura>=2.2.0
-feedparser>=6.0.13
+trafilatura>=2.4.0
+feedparser>=6.0.14
 beautifulsoup4>=4.15.0
 # lxml: let pip resolve the version compatible with trafilatura + Python 3.14
-lxml>=6.1.1
+lxml>=6.2.1
 
 # ── HTTP client (Gemini REST calls) ─────────────────────────────
-requests>=2.32.0
+requests>=2.34.2
 
 # ── NLP / curation ───────────────────────────────────────────────
-scikit-learn>=1.9.0
+scikit-learn>=1.10.0
 
 # ── EPUB generation ──────────────────────────────────────────────
-ebooklib>=0.20
+ebooklib>=0.21
 # QR codes for per-article "open on phone" links (pure Python, no Pillow)
 segno>=1.6.6
 
@@ -30,4 +30,7 @@ segno>=1.6.6
 edge-tts>=7.2.8
 
 # ── Anthropic SDK (claude_api backend) ───────────────────────────
-anthropic>=0.116.0
+anthropic>=2.20.0
+
+# ── Time zones for the run schedule (zoneinfo data on slim images) ──
+tzdata>=2025.2
