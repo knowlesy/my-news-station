@@ -20,7 +20,7 @@ jobs:
     name: Rust build & tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -43,7 +43,7 @@ jobs:
     # a floor can be satisfiable on 3.14 and unsatisfiable in the image.
     container: python:3.12-slim
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Resolve requirements without installing
         run: |
@@ -60,7 +60,11 @@ jobs:
       DATA_DIR: /tmp/news-scraper-test-data
       COOKIES_PATH: /tmp/news-scraper-no-cookies.json
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+
+      # ffmpeg joins the bulletin's section clips; the audio-join test needs it
+      - name: Install ffmpeg
+        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg
 
       - name: Install test dependencies
         run: pip install -r scraper/requirements.txt pytest
@@ -68,18 +72,56 @@ jobs:
       - name: Test scraper
         run: python -m pytest scraper/tests/
 
+  frontend:
+    name: Frontend syntax & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Syntax check
+        run: |
+          for f in frontend/js/*.js; do node --check "$f"; done
+
+      - name: Unit tests
+        run: node --test "frontend/tests/*.test.mjs"
+
+  helm:
+    name: Helm chart lints and renders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/setup-helm@v5
+
+      - name: Lint
+        run: helm lint helm/my-news-station
+
+      - name: Template with defaults
+        run: helm template my-news-station helm/my-news-station
+
+      - name: Template for the Kubernetes scheduler with the bulletin on
+        run: >
+          helm template my-news-station helm/my-news-station
+          --set runner=k8s
+          --set secrets.existingSecret=x
+          --set settings.enable_bulletin=true
+
   docker:
     name: Image builds
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       # Build only — no registry push. Catches base-image drift such as the
       # Ubuntu 24.04 t64 package renames, which no other job would see.
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false

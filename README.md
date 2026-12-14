@@ -102,6 +102,16 @@ Everything else lives in the dashboard's Settings modal and persists server-side
 - **Paywalled posts** — skip truncated articles (default on)
 - **Source health** — activity per source with one-click silencing; the inactive-days threshold for flagging a source dead is configurable
 
+### News Bulletin, On Air, Labs ingest
+
+- **News Bulletin** — a medium-length, news-only audio briefing between the flash briefing and the full podcast. Stories reported by several outlets are grouped into one item, and the audio is built in sections with a sidecar describing them. Off by default; enable it in Settings. The afternoon (pm) edition leads with what changed since the morning.
+- **On Air** (`/onair`) — a phone-friendly player for the bulletins. It plays section by section, supports seeking (HTTP byte ranges) and lock-screen controls, and falls back to the joined `full.mp3` where the browser will not chain files while the screen is locked.
+- **Labs ingest** — voice your own Markdown briefing word for word with no LLM call. A `# Title` line, then `## Section` headings with plain spoken text. Files can be read from Dropbox.
+- **Dropbox** — optional upload of bulletins (and ingest input) using a Dropbox App-folder app; setup and the required scopes are in [docs/helm.md](docs/helm.md#dropbox-app-folder-setup).
+- **Deployment settings** — any config field can be fixed by the deployment (`DEPLOY_CONFIG`); such fields show "Set by deployment" in Settings, and edits are held in memory until restart. Secrets are only ever read from the environment, never from `config.json`.
+
+A Helm chart for Kubernetes lives in `helm/my-news-station/`; see [docs/helm.md](docs/helm.md).
+
 ---
 
 ## Kubernetes deployment
