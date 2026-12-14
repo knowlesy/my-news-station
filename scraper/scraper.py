@@ -15,13 +15,15 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-import edge_tts
 import feedparser
 import requests
 import trafilatura
@@ -31,6 +33,11 @@ from playwright.async_api import async_playwright
 from playwright_stealth import Stealth
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+import bulletin as bulletin_lib
+import ingest as ingest_lib
+import station_config
+from tts import Section, generate_tts, render_sections  # noqa: F401  (generate_tts stays importable here)
 
 # ═══════════════════════════════════════════════════════════════════
 # CONFIGURATION — override all values via environment variables
@@ -60,8 +67,11 @@ SOURCES_SHORT: list[str] = []
 SOURCES_LONG: list[str] = []
 # Per-task LLM backend overrides ("" = use LLM_BACKEND env default) and
 # per-output enable flags — both owned by config.json (Settings UI).
-TASK_LLM: dict[str, str] = {"radio": "", "podcast": "", "tldr": ""}
-OUTPUT_ENABLED: dict[str, bool] = {"radio": True, "podcast": True, "tldr": True}
+TASK_LLM: dict[str, str] = {"radio": "", "podcast": "", "tldr": "", "bulletin": ""}
+OUTPUT_ENABLED: dict[str, bool] = {"radio": True, "bulletin": False, "podcast": False, "tldr": True}
+# The effective config of this run (see station_config.load_effective_config);
+# every setting is read through cfg() so each one carries its contract default.
+CONFIG: dict = {}
 
 # Sources whose article pages hard-block automated fetches at the network
 # level (Akamai edge, in Daily Mail's case) regardless of browser fingerprint —
@@ -84,8 +94,16 @@ USER_AGENT = (
 )
 
 # ── TTS voices ───────────────────────────────────────────────────
-VOICE_SHORT = os.getenv("VOICE_SHORT", "en-GB-SoniaNeural")   # Flash briefing — crisp British female
-VOICE_LONG  = os.getenv("VOICE_LONG", "en-US-GuyNeural")     # Long podcast — warm American male
+# Precedence: env (manual trigger params) > config.json > these defaults.
+DEFAULT_VOICES = {
+    "radio":    "en-GB-SoniaNeural",   # Flash briefing — crisp British female
+    "podcast":  "en-US-GuyNeural",     # Long podcast — warm American male
+    "bulletin": "en-GB-RyanNeural",    # News bulletin
+    "ingest":   "en-GB-SoniaNeural",   # Labs ingest (explainer)
+}
+VOICE_ENV = {"radio": "VOICE_SHORT", "podcast": "VOICE_LONG"}
+VOICE_CONFIG_KEY = {"radio": "voice_short", "podcast": "voice_long",
+                    "bulletin": "voice_bulletin", "ingest": "voice_ingest"}
 
 # ═══════════════════════════════════════════════════════════════════
 # LOGGING
@@ -143,47 +161,97 @@ def _normalise_feed(item) -> dict | None:
     return {"name": domain.replace("www.", ""), "url": url}
 
 
+# Contract defaults for every setting the scraper reads (see the PR 1 contract).
+# Anything absent from the effective config falls back to these.
+CONFIG_DEFAULTS: dict = {
+    "enable_radio": True,
+    "enable_bulletin": False,
+    "enable_podcast": False,
+    "enable_tldr": True,
+    "llm_bulletin": None,
+    "voice_bulletin": None,
+    "sources_bulletin": [],
+    "bulletin_min_minutes": 6,
+    "bulletin_max_minutes": 15,
+    "personality_radio": True,
+    "personality_podcast": True,
+    "personality_bulletin": False,
+    "timezone": "UTC",
+    "radio_am_enabled": True, "podcast_am_enabled": True,
+    "bulletin_am_enabled": True, "ingest_am_enabled": True,
+    "radio_pm_enabled": False, "podcast_pm_enabled": False,
+    "bulletin_pm_enabled": True, "ingest_pm_enabled": False,
+    "dropbox_radio": False, "dropbox_podcast": False,
+    "dropbox_bulletin": False, "dropbox_ingest": False,
+    "dropbox_folder": "",
+    "cleanup_max_age_days": 10,
+    "labs_ingest_enabled": False,
+    "labs_ingest_path": ingest_lib.DEFAULT_INGEST_PATH,
+    "labs_ingest_notify_missing": False,
+    "voice_ingest": None,
+    "skip_paywalled_posts": True,
+}
+
+
+def cfg(key: str, default=None):
+    """A setting from the effective config, else its contract default, else `default`."""
+    value = CONFIG.get(key)
+    if value is None:
+        value = CONFIG_DEFAULTS.get(key, default)
+    return value if value is not None else default
+
+
+def resolve_voice(track: str) -> str:
+    """Voice for a track: env (manual trigger) > config.json > built-in default."""
+    env_name = VOICE_ENV.get(track)
+    if env_name and os.getenv(env_name, "").strip():
+        return os.environ[env_name].strip()
+    configured = cfg(VOICE_CONFIG_KEY[track])
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return DEFAULT_VOICES[track]
+
+
 def load_config() -> None:
     """
-    Populate RSS_FEEDS / MEDIUM_TAGS / SYSTEM_PROMPT from config.json.
+    Populate RSS_FEEDS / MEDIUM_TAGS / SYSTEM_PROMPT / CONFIG from the effective config.
 
-    The web server owns the canonical defaults and writes config.json on its
-    first boot, so a missing file means the server has never run against this
-    data directory — fail loudly rather than silently scraping nothing.
+    The effective config comes from `station_config.load_effective_config`:
+    the server's view (file or URL) when available, else config.json (or the
+    seed) plus the deployment's values. A missing config means the server has
+    never run against this data directory — fail loudly rather than silently
+    scraping nothing.
     """
     global RSS_FEEDS, MEDIUM_TAGS, SYSTEM_PROMPT, SOURCES_SHORT, SOURCES_LONG
-    global TASK_LLM, OUTPUT_ENABLED
+    global TASK_LLM, OUTPUT_ENABLED, CONFIG
 
-    cfg = load_json(CONFIG_PATH, None)
-    if cfg is None:
-        seed_path = Path(os.getenv("SEED_CONFIG", "/app/seed-config.json"))
-        cfg = load_json(seed_path, None)
-        if cfg is not None:
-            log.warning("config.json not found at %s — restored from seed config %s", CONFIG_PATH, seed_path)
-            save_json(CONFIG_PATH, cfg)
-        else:
-            raise SystemExit(
-                f"config.json not found at {CONFIG_PATH}. Start the web server once "
-                f"(it writes the default config), or create the file manually."
-            )
+    loaded = station_config.load_effective_config(DATA_DIR)
+    if loaded is None:
+        raise SystemExit(
+            f"config.json not found at {CONFIG_PATH}. Start the web server once "
+            f"(it writes the default config), or create the file manually."
+        )
+    CONFIG = loaded
 
     RSS_FEEDS = [
-        feed for item in cfg.get("rss_feeds", [])
+        feed for item in (CONFIG.get("rss_feeds") or [])
         if (feed := _normalise_feed(item)) is not None
     ]
-    MEDIUM_TAGS = list(cfg.get("medium_tags") or [])
-    SOURCES_SHORT = list(cfg.get("sources_short") or [])
-    SOURCES_LONG = list(cfg.get("sources_long") or [])
+    MEDIUM_TAGS = list(CONFIG.get("medium_tags") or [])
+    SOURCES_SHORT = list(CONFIG.get("sources_short") or [])
+    SOURCES_LONG = list(CONFIG.get("sources_long") or [])
 
     TASK_LLM = {
-        "radio":   (cfg.get("llm_radio") or "").strip(),
-        "podcast": (cfg.get("llm_podcast") or "").strip(),
-        "tldr":    (cfg.get("llm_tldr") or "").strip(),
+        "radio":    (CONFIG.get("llm_radio") or "").strip(),
+        "podcast":  (CONFIG.get("llm_podcast") or "").strip(),
+        "tldr":     (CONFIG.get("llm_tldr") or "").strip(),
+        "bulletin": (CONFIG.get("llm_bulletin") or "").strip(),
     }
     OUTPUT_ENABLED = {
-        "radio":   cfg.get("enable_radio") is not False,
-        "podcast": cfg.get("enable_podcast") is not False,
-        "tldr":    cfg.get("enable_tldr") is not False,
+        "radio":    bool(cfg("enable_radio")),
+        "bulletin": bool(cfg("enable_bulletin")),
+        "podcast":  bool(cfg("enable_podcast")),
+        "tldr":     bool(cfg("enable_tldr")),
     }
     disabled = [t for t, on in OUTPUT_ENABLED.items() if not on]
     if disabled:
@@ -193,7 +261,7 @@ def load_config() -> None:
         log.info("Per-task LLM overrides: %s", overrides)
 
     # Drop silenced sources entirely — no scrape, no extraction, no EPUB
-    silenced = set(cfg.get("silenced_sources") or [])
+    silenced = set(CONFIG.get("silenced_sources") or [])
     if silenced:
         before = len(RSS_FEEDS) + len(MEDIUM_TAGS)
         RSS_FEEDS = [f for f in RSS_FEEDS if f.get("name") not in silenced]
@@ -204,8 +272,8 @@ def load_config() -> None:
         ]
         log.info("Silenced %d source(s) via config", before - len(RSS_FEEDS) - len(MEDIUM_TAGS))
 
-    if cfg.get("system_prompt"):
-        SYSTEM_PROMPT = cfg["system_prompt"]
+    if CONFIG.get("system_prompt"):
+        SYSTEM_PROMPT = CONFIG["system_prompt"]
         log.info("Loaded custom system prompt from config (%d chars)", len(SYSTEM_PROMPT))
 
     log.info("Loaded sources config: %d RSS feeds, %d Medium tags",
@@ -409,36 +477,63 @@ def call_llm(prompt: str, backend: str | None = None) -> str:
 
 
 def resolve_task_backend(task: str) -> str:
-    """Backend for a task ("radio"/"podcast"/"tldr"): config override or env default."""
+    """Backend for a task ("radio"/"podcast"/"tldr"/"bulletin"): config override or env default."""
     return TASK_LLM.get(task) or LLM_BACKEND
+
+
+def task_personality(task: str) -> bool:
+    """Whether a task's script uses the presenter personality (TLDR is always plain)."""
+    if task == "radio":
+        return bool(cfg("personality_radio"))
+    if task == "podcast":
+        return bool(cfg("personality_podcast"))
+    return False
+
+
+def plan_llm_groups(tasks: list[str]) -> list[tuple[str, bool, list[str]]]:
+    """
+    Group tasks into LLM calls as (backend, personality, tasks).
+
+    Radio/podcast tasks share a call when backend AND personality match. The
+    TLDR digest is always plain, so it joins whichever existing call shares its
+    backend (whatever that call's personality), else gets its own call.
+    """
+    groups: dict[tuple[str, bool], list[str]] = {}
+    for t in tasks:
+        if t == "tldr":
+            continue
+        groups.setdefault((resolve_task_backend(t), task_personality(t)), []).append(t)
+    if "tldr" in tasks:
+        backend = resolve_task_backend("tldr")
+        key = next((k for k in groups if k[0] == backend), (backend, False))
+        groups.setdefault(key, []).append("tldr")
+    return [(backend, personality, group) for (backend, personality), group in groups.items()]
 
 
 def run_llm_tasks(all_articles: list[dict], tasks: list[str] | None = None) -> dict[str, str]:
     """
-    Run the LLM for the given tasks, grouping tasks that share a backend
-    into one combined call (so all-default configs still cost a single
-    call, while e.g. gemini-radio + claude-tldr split into two).
+    Run the LLM for the given tasks, grouping tasks that share a backend and
+    personality setting into one combined call (so all-default configs still
+    cost a single call, while e.g. gemini-radio + claude-tldr split into two).
 
     tasks=None → every output enabled in settings. Returns task → raw
-    LLM response (the same response object shared within a group).
+    LLM response (the same response object shared within a group). Disabled
+    tasks are simply not in `tasks`: they cost no tokens.
     """
     if tasks is None:
         tasks = [t for t in ("radio", "podcast", "tldr") if OUTPUT_ENABLED[t]]
     if not tasks:
-        log.info("All LLM outputs disabled in settings — skipping LLM entirely")
+        log.info("No LLM outputs due — skipping LLM entirely")
         return {}
 
-    groups: dict[str, list[str]] = {}
-    for t in tasks:
-        groups.setdefault(resolve_task_backend(t), []).append(t)
-
     responses: dict[str, str] = {}
-    for backend, group in groups.items():
+    for backend, personality, group in plan_llm_groups(tasks):
         tracks = tuple(t for t in group if t in ("radio", "podcast"))
         include_tldr = "tldr" in group
-        prompt = build_prompt(all_articles, tracks=tracks, include_tldr=include_tldr)
-        log.info("→ LLM call [%s] for %s  (prompt %d chars)",
-                 backend, "+".join(group), len(prompt))
+        prompt = build_prompt(all_articles, tracks=tracks, include_tldr=include_tldr,
+                              personality=personality)
+        log.info("→ LLM call [%s%s] for %s  (prompt %d chars)",
+                 backend, "" if personality else ", plain tone", "+".join(group), len(prompt))
         resp = call_llm(prompt, backend)
         log.info("LLM response received [%s]: %d chars", backend, len(resp))
         for t in group:
@@ -523,6 +618,18 @@ async def fetch_rendered_html(context, url: str) -> str:
 # RSS INGESTION
 # ═══════════════════════════════════════════════════════════════════
 
+def entry_published_iso(entry) -> str | None:
+    """UTC ISO publication time of a feed entry (published_parsed, else updated_parsed)."""
+    for attr in ("published_parsed", "updated_parsed"):
+        parsed_time = entry.get(attr)
+        if parsed_time:
+            try:
+                return datetime(*parsed_time[:6], tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def scrape_rss(feed: dict) -> list[dict]:
     """Parse an RSS feed and return the top TOP_N article stubs."""
     log.info("Parsing RSS: %s (%s)", feed["name"], feed["url"])
@@ -542,7 +649,7 @@ def scrape_rss(feed: dict) -> list[dict]:
 
     articles = []
     for entry in parsed.entries[:TOP_N]:
-        articles.append({
+        article = {
             "source":  feed["name"],
             "title":   entry.get("title", "Untitled").strip(),
             "url":     entry.get("link", ""),
@@ -553,7 +660,11 @@ def scrape_rss(feed: dict) -> list[dict]:
             "author":  "",
             "images":  [],
             "audio_highlight": False,
-        })
+        }
+        published = entry_published_iso(entry)
+        if published:
+            article["published"] = published
+        articles.append(article)
 
     log.info("  ↳ %d articles from %s", len(articles), feed["name"])
     return articles
@@ -1000,6 +1111,26 @@ TONE RULES (apply to both outputs):
   Always use time-neutral greetings (e.g., 'Hello', 'Welcome back', 'Here we go again') rather than 'Good morning' or 'Good evening'.
 """
 
+# The same prompt with only the tone replaced, for tracks whose personality is
+# switched off: every structural rule (blocks, 30-minute cap, word range, no
+# markdown, greetings) is kept; the TONE RULES block and the witty phrasing go.
+PLAIN_SYSTEM_PROMPT = """\
+You are an advanced news editing and broadcasting engine. You are provided with a complete daily pool of articles, along with a marked list of curated audio highlights. Process this text and wrap your outputs in these designated XML tags:
+
+SUMMARY RULES (apply to both outputs):
+- Write in a plain, neutral, factual tone, like a public-service radio newsreader. Summarise what happened clearly and accurately.
+- Do not use jokes, sarcasm, opinions or editorialising. Do not comment on companies, products or people beyond what the articles say.
+- For stories involving death, serious injury, war, disaster, mental health, or human tragedy: keep the same calm, respectful, measured tone and acknowledge the weight of the story.
+
+- <short_radio>: Focus ONLY on the curated stories listed under the 'For <short_radio>' section below. Do NOT mention, summarize, or draw details from any other articles in the pool. Deliver a punchy flash briefing.
+  CRITICAL TIME CONSTRAINT: This script MUST be crisp and tightly edited. It must absolutely NOT exceed a 30-minute reading time under any circumstances. Target a high-density delivery between 500 to 2,000 words total.
+  Structure: Continuous text script. Group stories by source and introduce them naturally (e.g., 'From BBC News...' or 'Over at GitHub...') instead of repeating '[Source] reported that' for each story. Keep it flowing and conversational. NO markdown formatting, asterisks, or bolding. Translate code/terminal commands into conceptual, easy-to-understand audio explanations.
+  Always use time-neutral greetings (e.g., 'Hello', 'Welcome', 'Right then — here is what happened') rather than 'Good morning' or 'Good evening'.
+
+- <long_podcast>: Focus ONLY on the curated stories listed under the 'For <long_podcast>' section below. Do NOT mention, summarize, or draw details from any other articles in the pool. Act as a clear, conversational podcast host who has done the reading. Seamless monologue, smooth transitions, no speaker tags or audio cues. Pure text prose optimized for TTS.
+  Always use time-neutral greetings (e.g., 'Hello', 'Welcome back', 'Here we go again') rather than 'Good morning' or 'Good evening'.
+"""
+
 # Runtime value; load_config() replaces this with the config.json prompt if set
 SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
 
@@ -1008,9 +1139,13 @@ def build_prompt(
     all_articles: list[dict],
     tracks: tuple[str, ...] = ("radio", "podcast"),
     include_tldr: bool = True,
+    personality: bool = True,
 ) -> str:
     """
     Assemble the single mega-prompt with the filtered article pool.
+
+    `personality` False swaps only the tone: PLAIN_SYSTEM_PROMPT replaces
+    SYSTEM_PROMPT; everything else is identical.
 
     `tracks` limits which audio scripts the LLM is asked to write — a
     single-track regen only pays input tokens for that track's articles
@@ -1079,7 +1214,7 @@ def build_prompt(
         "Do NOT produce any other output blocks, even if instructions above mention them."
     )
 
-    parts = [SYSTEM_PROMPT]
+    parts = [SYSTEM_PROMPT if personality else PLAIN_SYSTEM_PROMPT]
     if tracks:
         parts.append(filter_rules)
     parts.append(output_contract)
@@ -1098,7 +1233,8 @@ def build_prompt(
             "TLDR INDEX below (this index is ONLY for the digest — do not let it "
             "influence the audio scripts). For each article write ONE plain, "
             "jargon-free sentence (two at most) saying what happened and why it matters. "
-            "No wit needed here — pure clarity.\n"
+            "The <tldr_digest> is ALWAYS plain and neutral: this overrides every tone, "
+            "personality and style instruction above — no wit, no opinion, pure clarity.\n"
             "STRICT FORMAT (it is parsed by a machine):\n"
             "[[Source Name]]\n"
             "- Article Title :: the one-sentence summary\n"
@@ -1534,35 +1670,356 @@ def build_tldr_epub(tldr_text: str, date_str: str) -> Path | None:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# TEXT-TO-SPEECH (edge-tts)
+# RUN PLAN — which tracks this run produces
 # ═══════════════════════════════════════════════════════════════════
 
-async def generate_tts(text: str, output_path: Path, voice: str) -> None:
-    """
-    Convert plain text to an MP3 file using Microsoft Edge TTS neural voices.
-    edge-tts is free, requires no API key, and works offline after warm-up.
-    """
-    if not text.strip():
-        log.warning("Skipping TTS — empty text for %s", output_path.name)
-        return
+KNOWN_TRACKS = ("radio", "bulletin", "podcast", "tldr", "ingest")
+AUDIO_TRACKS = ("radio", "bulletin", "podcast")   # produced from the scraped pool
+SLOTS = ("am", "pm")
 
-    log.info("Generating TTS → %s  (voice: %s, chars: %d)", output_path.name, voice, len(text))
-    # edge-tts streams from a network service and occasionally drops mid-way
-    # on long scripts — retry with backoff rather than losing the whole track
-    last_exc: Exception | None = None
-    for attempt in range(1, 4):
+
+@dataclass
+class RunPlan:
+    slot: str
+    radio: bool = False
+    bulletin: bool = False
+    podcast: bool = False
+    tldr: bool = False
+    ingest: bool = False
+    source: str = "schedule"   # "RUN_TRACKS" or "schedule"
+
+    @property
+    def scrape(self) -> bool:
+        """Scraping is needed only when some scrape-based output is due."""
+        return self.radio or self.bulletin or self.podcast or self.tldr
+
+    @property
+    def llm_tasks(self) -> list[str]:
+        return [t for t in ("radio", "podcast", "tldr") if getattr(self, t)]
+
+    def describe(self) -> str:
+        due = [t for t in KNOWN_TRACKS if getattr(self, t)]
+        return (f"slot={self.slot} tracks={','.join(due) or 'none'} "
+                f"scrape={'yes' if self.scrape else 'no'} (from {self.source})")
+
+
+def resolve_timezone(name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(name or "UTC")
+    except Exception:
+        log.warning("Unknown timezone %r — using UTC", name)
+        return ZoneInfo("UTC")
+
+
+def local_now(config_tz: str | None = None, now_utc: datetime | None = None) -> datetime:
+    """Current time in the configured timezone (tz-aware)."""
+    base = now_utc or datetime.now(timezone.utc)
+    return base.astimezone(resolve_timezone(config_tz if config_tz is not None else cfg("timezone")))
+
+
+def _track_enabled(track: str) -> bool:
+    if track == "ingest":
+        return bool(cfg("labs_ingest_enabled"))
+    return bool(cfg(f"enable_{track}"))
+
+
+def compute_run_plan(env=None, now: datetime | None = None) -> RunPlan:
+    """
+    Decide what this run produces (pure given CONFIG, env and the clock).
+
+    RUN_TRACKS (comma list: radio, bulletin, podcast, tldr, ingest) wins when
+    set — the internal scheduler and manual triggers name the tracks. Disabled
+    tracks are still skipped (a disabled track costs nothing). Otherwise the
+    slot is RUN_SLOT or am/pm by local hour in `timezone`, and the due tracks
+    are the enabled ones whose `{track}_{slot}_enabled` is true. The TLDR runs
+    when enabled and (slot is am, or radio/podcast is due, or RUN_TRACKS lists it).
+    """
+    env = os.environ if env is None else env
+    local = now or local_now()
+    slot = (env.get("RUN_SLOT") or "").strip().lower()
+    if slot not in SLOTS:
+        slot = "am" if local.hour < 12 else "pm"
+
+    listed_raw = (env.get("RUN_TRACKS") or "").strip()
+    if listed_raw:
+        listed = [t.strip().lower() for t in listed_raw.split(",") if t.strip()]
+        unknown = [t for t in listed if t not in KNOWN_TRACKS]
+        if unknown:
+            log.warning("Ignoring unknown RUN_TRACKS entries: %s", ", ".join(unknown))
+        plan = RunPlan(slot=slot, source="RUN_TRACKS")
+        for t in listed:
+            if t in KNOWN_TRACKS:
+                if _track_enabled(t):
+                    setattr(plan, t, True)
+                else:
+                    log.info("RUN_TRACKS lists %s but it is disabled in settings — skipped", t)
+        return plan
+
+    plan = RunPlan(slot=slot)
+    for t in AUDIO_TRACKS:
+        if _track_enabled(t) and cfg(f"{t}_{slot}_enabled"):
+            setattr(plan, t, True)
+    if _track_enabled("ingest") and cfg(f"ingest_{slot}_enabled"):
+        plan.ingest = True
+    plan.tldr = bool(cfg("enable_tldr")) and (slot == "am" or plan.radio or plan.podcast)
+    return plan
+
+
+# ═══════════════════════════════════════════════════════════════════
+# DROPBOX (optional; failures are warnings, never run failures)
+# ═══════════════════════════════════════════════════════════════════
+
+def get_dropbox_client():
+    """A DropboxClient from the environment, or None when Dropbox is not configured."""
+    try:
+        import dropbox_sync
+        return dropbox_sync.DropboxClient.from_env()
+    except Exception as exc:
+        log.warning("Dropbox unavailable: %s", type(exc).__name__)
+        return None
+
+
+def publish_to_dropbox(client, track: str, mp3_path: Path, slot: str, local_date) -> None:
+    """Upload a track's full MP3 when `dropbox_<track>` is on. Never raises."""
+    if client is None or not cfg(f"dropbox_{track}"):
+        return
+    if not mp3_path.exists():
+        log.warning("Dropbox: %s has no audio file to upload", track)
+        return
+    try:
+        import dropbox_sync
+        paths = dropbox_sync.publish_track(
+            client, mp3_path, track, local_date, slot, cfg("dropbox_folder") or "")
+        log.info("Dropbox: published %s → %s", track, ", ".join(paths))
+    except Exception as exc:
+        log.warning("Dropbox: could not publish %s: %s", track, exc)
+
+
+def run_dropbox_retention(client, today) -> None:
+    if client is None:
+        return
+    try:
+        import dropbox_sync
+        dropbox_sync.apply_retention(
+            client, cfg("dropbox_folder") or "", int(cfg("cleanup_max_age_days")), today)
+    except Exception as exc:
+        log.warning("Dropbox retention failed: %s", exc)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# NEWS BULLETIN
+# ═══════════════════════════════════════════════════════════════════
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def select_bulletin_pool(all_articles: list[dict]) -> tuple[list[dict], list[str], list[str]]:
+    """
+    Articles the bulletin may use, plus outlets read / missing vs the configured list.
+    `sources_bulletin` empty = every non-Medium source.
+    """
+    wanted = [s.strip() for s in (cfg("sources_bulletin") or []) if isinstance(s, str) and s.strip()]
+    if wanted:
+        wanted_lower = {s.lower() for s in wanted}
+        pool = [a for a in all_articles if a.get("source", "").lower() in wanted_lower]
+        configured = wanted
+    else:
+        pool = [a for a in all_articles if not a.get("source", "").startswith("Medium/")]
+        configured = [f["name"] for f in RSS_FEEDS if f.get("name")]
+    read: list[str] = []
+    for a in pool:
+        src = a.get("source", "")
+        if src and src not in read:
+            read.append(src)
+    read_lower = {r.lower() for r in read}
+    missing = [c for c in dict.fromkeys(configured) if c.lower() not in read_lower]
+    return pool, read, missing
+
+
+def load_morning_bulletin(day_key: str) -> tuple[set[str], list[str]] | None:
+    """(urls, headlines) from today's am bulletin sidecar, or None if there is none."""
+    urls: set[str] = set()
+    headlines: list[str] = []
+    found = False
+    for path in sorted(DATA_DIR.glob(f"news-bulletin-{day_key}-*.json")):
+        side = load_json(path, None)
+        if not isinstance(side, dict) or side.get("slot") != "am":
+            continue
+        found = True
+        for sec in side.get("sections") or []:
+            if sec.get("headline") in ("Intro", "Outro"):
+                continue
+            urls.update(u for u in sec.get("urls") or [] if isinstance(u, str))
+            if sec.get("headline"):
+                headlines.append(sec["headline"])
+    return (urls, headlines) if found else None
+
+
+async def produce_bulletin(all_articles: list[dict], slot: str, date_str: str,
+                           local_dt: datetime) -> Path:
+    """
+    Build the News Bulletin: cluster → rank → LLM → parse → sections → audio.
+    Writes DATA_DIR/news-bulletin-<date_str>/ and the sidecar; returns full.mp3.
+    Raises on failure (the caller logs it and fails the run afterwards).
+    """
+    pool, read, missing = select_bulletin_pool(all_articles)
+    if not pool:
+        raise RuntimeError("no articles from the bulletin sources — nothing to read")
+
+    min_words, max_words = bulletin_lib.word_range(
+        cfg("bulletin_min_minutes"), cfg("bulletin_max_minutes"))
+    pm = slot == "pm"
+    clusters = bulletin_lib.cluster_articles(pool)
+    earlier_headlines: list[str] = []
+    if pm:
+        earlier = load_morning_bulletin(date_str[:8])
+        if earlier:
+            bulletin_lib.mark_new_since(clusters, earlier[0])
+            earlier_headlines = earlier[1]
+    clusters = bulletin_lib.rank_clusters(clusters, new_first=pm)
+    clusters = clusters[:bulletin_lib.clusters_needed(max_words)]
+
+    prompt = bulletin_lib.build_bulletin_prompt(
+        clusters,
+        date_spoken=bulletin_lib.spoken_date(local_dt),
+        slot=slot,
+        min_words=min_words,
+        max_words=max_words,
+        outlets_read=read,
+        outlets_missing=missing,
+        personality_prompt=SYSTEM_PROMPT if cfg("personality_bulletin") else None,
+        earlier_headlines=earlier_headlines,
+    )
+    backend = resolve_task_backend("bulletin")
+    log.info("→ LLM call [%s] for bulletin  (%d stories, prompt %d chars)",
+             backend, len(clusters), len(prompt))
+    response = call_llm(prompt, backend)
+    log.info("LLM response received [%s]: %d chars", backend, len(response))
+
+    parsed, used_fallback = bulletin_lib.parse_bulletin_response(
+        extract_xml_block(response, "news_bulletin") or response)
+    if not parsed["stories"]:
+        raise RuntimeError("the LLM response contained no usable bulletin stories")
+    bulletin_lib.enforce_attribution(parsed, clusters)
+    bulletin_lib.trim_to_length(parsed, max_words)
+    words = bulletin_lib.spoken_words(parsed)
+    if words < min_words:
+        log.warning("Bulletin is %d words, under the %d-word minimum", words, min_words)
+
+    sections: list[Section] = []
+    if parsed["intro"]:
+        sections.append(Section("Intro", parsed["intro"], [], []))
+    for story in parsed["stories"]:
+        sections.append(Section(
+            story["headline"], bulletin_lib.story_spoken_text(story),
+            story["outlets"], story["urls"]))
+    if parsed["outro"]:
+        sections.append(Section("Outro", parsed["outro"], [], []))
+
+    voice = resolve_voice("bulletin")
+    out_dir = DATA_DIR / f"news-bulletin-{date_str}"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    rendered = await render_sections(sections, out_dir, voice)
+
+    sidecar = {
+        "track": "bulletin",
+        "slot": slot,
+        "title": "Morning bulletin" if slot == "am" else "Afternoon bulletin",
+        "date": local_dt.date().isoformat(),
+        "generated_at": utc_stamp(),
+        "duration": rendered["duration"],
+        "voice": voice,
+        "outlets_read": read,
+        "outlets_missing": missing,
+        "source": None,
+        "sections": rendered["sections"],
+    }
+    save_json(DATA_DIR / f"news-bulletin-{date_str}.json", sidecar)
+    log.info("Bulletin written → %s (%.1f s, %d sections)",
+             out_dir / "full.mp3", rendered["duration"], len(rendered["sections"]))
+    return out_dir / "full.mp3"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# LABS INGEST (read a Markdown briefing word for word)
+# ═══════════════════════════════════════════════════════════════════
+
+def log_ingest_missing(resolved: str, reason: str) -> None:
+    log.warning("Labs ingest: %s", reason)
+    log.warning("%s: %s", ingest_lib.MISSING_MARKER, resolved)
+
+
+def read_ingest_source(resolved: str, client) -> str | None:
+    """The Markdown text at the resolved path, or None (logged with the marker) if missing."""
+    if resolved.lower().startswith("dropbox://"):
+        remote = None
         try:
-            communicate = edge_tts.Communicate(text, voice)
-            await communicate.save(str(output_path))
-            log.info("Audio saved → %s", output_path)
-            return
+            import dropbox_sync
+            remote = dropbox_sync.parse_dropbox_uri(resolved)
+        except Exception:
+            pass
+        if client is None:
+            log_ingest_missing(resolved, "Dropbox is not configured (no client), so the file cannot be read")
+            return None
+        if not remote:
+            log_ingest_missing(resolved, "the Dropbox path is empty or invalid")
+            return None
+        try:
+            data = client.download(remote)
         except Exception as exc:
-            last_exc = exc
-            output_path.unlink(missing_ok=True)  # remove any partial file
-            log.warning("TTS attempt %d/3 failed for %s: %s", attempt, output_path.name, exc)
-            if attempt < 3:
-                await asyncio.sleep(5 * attempt)
-    raise RuntimeError(f"TTS failed after 3 attempts for {output_path.name}") from last_exc
+            log_ingest_missing(resolved, f"Dropbox download failed: {exc}")
+            return None
+        if data is None:
+            log_ingest_missing(resolved, "file not found in Dropbox")
+            return None
+        return data.decode("utf-8", errors="replace")
+
+    try:
+        local = ingest_lib.local_ingest_path(DATA_DIR, resolved)
+    except ValueError as exc:
+        log_ingest_missing(resolved, str(exc))
+        return None
+    if not local.is_file():
+        log_ingest_missing(resolved, "file not found")
+        return None
+    return local.read_text(encoding="utf-8", errors="replace")
+
+
+async def produce_ingest(slot: str, date_str: str, local_dt: datetime, client) -> Path | None:
+    """Voice the day's Markdown briefing. Missing input is logged and skipped (not a failure)."""
+    resolved = ingest_lib.resolve_path_tokens(cfg("labs_ingest_path"), local_dt, slot)
+    markdown = read_ingest_source(resolved, client)
+    if markdown is None:
+        return None
+    doc = ingest_lib.parse_markdown(markdown)
+    if not doc.sections:
+        log.warning("Labs ingest: %s has nothing to read — skipped", resolved)
+        return None
+
+    sections = [Section(headline, text, [], []) for headline, text in doc.sections]
+    voice = resolve_voice("ingest")
+    out_dir = DATA_DIR / f"ingest-{date_str}"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    rendered = await render_sections(sections, out_dir, voice)
+    sidecar = {
+        "track": "ingest",
+        "slot": slot,
+        "title": doc.title,
+        "date": local_dt.date().isoformat(),
+        "generated_at": utc_stamp(),
+        "duration": rendered["duration"],
+        "voice": voice,
+        "outlets_read": [],
+        "outlets_missing": [],
+        "source": resolved,
+        "sections": rendered["sections"],
+    }
+    save_json(DATA_DIR / f"ingest-{date_str}.json", sidecar)
+    log.info("Ingest written → %s (%.1f s)", out_dir / "full.mp3", rendered["duration"])
+    return out_dir / "full.mp3"
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1611,19 +2068,11 @@ def apply_source_order(all_articles: list[dict], config: dict) -> list[dict]:
     return sorted(all_articles, key=rank)
 
 
-async def run_pipeline() -> None:
-    load_config()
-    date_str = datetime.now().strftime("%Y%m%d-%H%M%S")
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-    log.info("══════════════════════════════════════════════════")
-    log.info("  Daily News Pipeline  —  %s  [LLM: %s]", date_str, LLM_BACKEND)
-    log.info("══════════════════════════════════════════════════")
-
+async def collect_new_articles() -> list[dict]:
+    """Scrape every source, drop already-seen URLs, extract full content of the rest."""
     all_articles: list[dict] = []
     medium_articles: list[dict] = []
 
-    # ── Phase 1: Ingest ──────────────────────────────────────────
     async with async_playwright() as playwright:
         browser, context = await make_browser_context(playwright)
 
@@ -1639,6 +2088,10 @@ async def run_pipeline() -> None:
                 medium_articles.extend(tag_articles)
             all_articles.extend(medium_articles)
 
+            fetched_at = utc_stamp()
+            for a in all_articles:
+                a.setdefault("fetched_at", fetched_at)
+
             # Load previously scraped URLs
             scraped_urls = set(load_json(DATA_DIR / "scraped_urls.json", []))
 
@@ -1647,89 +2100,143 @@ async def run_pipeline() -> None:
             all_articles = [a for a in all_articles if a.get("url") not in scraped_urls]
             log.info("Filtered pool: %d -> %d new articles to process", original_count, len(all_articles))
 
-            if not all_articles:
-                log.info("No new articles found since last run. Pipeline completed.")
-                return
+            if all_articles:
+                log.info("Total new articles: %d", len(all_articles))
 
-            log.info("Total articles in pool: %d", len(all_articles))
-
-            # Full-page content extraction — concurrent, but capped so a big
-            # article pool can't open hundreds of browser pages at once
-            log.info(
-                "Extracting article content (max %d pages at a time)…",
-                EXTRACT_CONCURRENCY,
-            )
-            extract_sem = asyncio.Semaphore(EXTRACT_CONCURRENCY)
-
-            async def _extract_limited(article: dict) -> dict:
-                async with extract_sem:
-                    return await extract_article_content(context, article)
-
-            all_articles = list(
-                await asyncio.gather(
-                    *[_extract_limited(a) for a in all_articles]
+                # Full-page content extraction — concurrent, but capped so a big
+                # article pool can't open hundreds of browser pages at once
+                log.info(
+                    "Extracting article content (max %d pages at a time)…",
+                    EXTRACT_CONCURRENCY,
                 )
-            )
+                extract_sem = asyncio.Semaphore(EXTRACT_CONCURRENCY)
+
+                async def _extract_limited(article: dict) -> dict:
+                    async with extract_sem:
+                        return await extract_article_content(context, article)
+
+                all_articles = list(
+                    await asyncio.gather(
+                        *[_extract_limited(a) for a in all_articles]
+                    )
+                )
 
         finally:
             await context.close()
             await browser.close()
 
-        # Filter out paywalled content if enabled
-        config = load_json(CONFIG_PATH, {})
-        if config.get("skip_paywalled_posts", True):
-            paywalled_count = sum(1 for a in all_articles if a.get("is_paywalled", False))
-            all_articles = [a for a in all_articles if not a.get("is_paywalled", False)]
-            if paywalled_count > 0:
-                log.info("Skipped %d paywalled/truncated posts", paywalled_count)
+    # Filter out paywalled content if enabled
+    if cfg("skip_paywalled_posts"):
+        paywalled_count = sum(1 for a in all_articles if a.get("is_paywalled", False))
+        all_articles = [a for a in all_articles if not a.get("is_paywalled", False)]
+        if paywalled_count > 0:
+            log.info("Skipped %d paywalled/truncated posts", paywalled_count)
 
-    # ── Phase 1b: Merge earlier runs from today ──────────────────
+    return all_articles
+
+
+async def run_pipeline() -> None:
+    load_config()
+    local_dt = local_now()
+    date_str = local_dt.strftime("%Y%m%d-%H%M%S")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    plan = compute_run_plan(os.environ, local_dt)
+    slot = plan.slot
+    client = get_dropbox_client()
+
+    log.info("══════════════════════════════════════════════════")
+    log.info("  Daily News Pipeline  —  %s  [LLM: %s]", date_str, LLM_BACKEND)
+    log.info("  Run plan: %s", plan.describe())
+    log.info("══════════════════════════════════════════════════")
+
+    failures: list[str] = []
+
+    if plan.scrape:
+        await run_scrape_outputs(plan, date_str, local_dt, client, failures)
+    else:
+        log.info("No scrape-based output is due — skipping scraping")
+
+    if plan.ingest:
+        try:
+            ingest_mp3 = await produce_ingest(slot, date_str, local_dt, client)
+            if ingest_mp3:
+                publish_to_dropbox(client, "ingest", ingest_mp3, slot, local_dt.date())
+        except Exception as exc:
+            log.error("Labs ingest failed: %s", exc, exc_info=True)
+            failures.append("ingest")
+
+    run_dropbox_retention(client, local_dt.date())
+
+    log.info("══════════════════════════════════════════════════")
+    log.info("  Pipeline complete. Output files in %s", DATA_DIR)
+    log.info("══════════════════════════════════════════════════")
+    if failures:
+        log.error("Failed outputs: %s", ", ".join(failures))
+        raise SystemExit(1)
+
+
+async def run_scrape_outputs(plan: RunPlan, date_str: str, local_dt: datetime,
+                             client, failures: list[str]) -> None:
+    """Scrape, merge today's pool, then produce every due scrape-based output."""
+    slot = plan.slot
+    fresh = await collect_new_articles()
+
+    # ── Merge earlier runs from today ────────────────────────────
     # The URL registry filters out everything ever scraped, so a same-day
     # re-run would otherwise produce an edition containing only the delta
     # since the LAST run (e.g. 2pm edition missing the 6am articles).
     # Merging today's sidecar back in makes every edition a diff against
     # yesterday instead — full day's coverage, nothing re-fetched.
-    all_articles = merge_todays_articles(all_articles, date_str)
+    all_articles = merge_todays_articles(fresh, date_str)
 
-    # ── Phase 1c: Apply configured source order ──────────────────
+    if not all_articles:
+        log.info("No articles found today (none new, none earlier). Nothing to produce.")
+        return
+    if not fresh:
+        log.info("No new articles since last run — using today's %d earlier article(s); "
+                 "skipping the EPUB rebuild", len(all_articles))
+
+    # ── Apply configured source order ────────────────────────────
     # A stable sort by the Settings source_order list; it shapes both the
-    # EPUB chapter order and the order sources appear in the LLM prompt
-    # (and therefore the radio/podcast scripts). Unlisted sources keep
-    # their scrape order, after the listed ones.
-    all_articles = apply_source_order(all_articles, config)
+    # EPUB chapter order and the order sources appear in the LLM prompt.
+    all_articles = apply_source_order(all_articles, CONFIG)
 
-    # ── Phase 2: Curate ──────────────────────────────────────────
+    # ── Curate ───────────────────────────────────────────────────
     all_articles = curate_audio_highlights(all_articles)
 
-    # ── Phase 3: LLM Processing ───────────────────────────────────
-    # One call per configured backend, covering only the outputs enabled in
-    # settings (disabled outputs cost zero LLM tokens).
-    responses = run_llm_tasks(all_articles)
+    # ── LLM processing (radio / podcast / tldr; disabled tracks cost nothing)
+    responses = run_llm_tasks(all_articles, plan.llm_tasks)
 
-    # ── Phase 4: Parse XML blocks ─────────────────────────────────
     short_radio  = extract_xml_block(responses["radio"], "short_radio") if "radio" in responses else ""
     long_podcast = extract_xml_block(responses["podcast"], "long_podcast") if "podcast" in responses else ""
 
-    # ── Phase 5: Build EPUBs (full edition + TLDR digest) ────────
-    build_epub_variants(all_articles, date_str)
+    # ── EPUBs (full edition only when something is new, + TLDR digest)
+    if fresh:
+        build_epub_variants(all_articles, date_str)
     if "tldr" in responses:
         build_tldr_epub(extract_xml_block(responses["tldr"], "tldr_digest"), date_str)
 
-    # ── Phase 5b: Save article sidecar for later audio regen ─────
+    # ── Article sidecar for later audio regen ────────────────────
     # Use date-only key (YYYYMMDD) so regen can always find it by date prefix
-    date_only = date_str[:8]
-    sidecar_path = DATA_DIR / f"articles-{date_only}.json"
+    sidecar_path = DATA_DIR / f"articles-{date_str[:8]}.json"
     save_json(sidecar_path, all_articles)
     log.info("Article sidecar saved → %s", sidecar_path)
 
-    # ── Phase 6: Generate audio tracks ───────────────────────────
+    # ── Single-file audio tracks ─────────────────────────────────
     radio_path   = DATA_DIR / f"short-radio-{date_str}.mp3"
     podcast_path = DATA_DIR / f"long-podcast-{date_str}.mp3"
-
-    await asyncio.gather(
-        generate_tts(short_radio,  radio_path,   VOICE_SHORT),
-        generate_tts(long_podcast, podcast_path, VOICE_LONG),
-    )
+    tts_jobs = []
+    if plan.radio:
+        tts_jobs.append(generate_tts(short_radio, radio_path, resolve_voice("radio")))
+    if plan.podcast:
+        tts_jobs.append(generate_tts(long_podcast, podcast_path, resolve_voice("podcast")))
+    if tts_jobs:
+        await asyncio.gather(*tts_jobs)
+    if plan.radio:
+        publish_to_dropbox(client, "radio", radio_path, slot, local_dt.date())
+    if plan.podcast:
+        publish_to_dropbox(client, "podcast", podcast_path, slot, local_dt.date())
 
     # Save newly scraped URLs to persistent file.
     # The registry is an ordered list (oldest first) so that truncation drops
@@ -1749,7 +2256,7 @@ async def run_pipeline() -> None:
         save_json(scraped_urls_path, scraped_list)
         log.info("Saved %d total scraped URLs to registry", len(scraped_list))
 
-    # ── Phase 7: Update source activity tracking ─────────────────
+    # ── Source activity tracking ─────────────────────────────────
     if all_articles:
         activity_path = DATA_DIR / "source_activity.json"
         activity = load_json(activity_path, {})
@@ -1765,9 +2272,14 @@ async def run_pipeline() -> None:
         save_json(activity_path, activity)
         log.info("Updated source activity tracking for %d sources", len(sources_seen))
 
-    log.info("══════════════════════════════════════════════════")
-    log.info("  Pipeline complete. Output files in %s", DATA_DIR)
-    log.info("══════════════════════════════════════════════════")
+    # ── News Bulletin (last: a failure must not block the outputs above)
+    if plan.bulletin:
+        try:
+            bulletin_mp3 = await produce_bulletin(all_articles, slot, date_str, local_dt)
+            publish_to_dropbox(client, "bulletin", bulletin_mp3, slot, local_dt.date())
+        except Exception as exc:
+            log.error("News bulletin failed: %s", exc, exc_info=True)
+            failures.append("bulletin")
 
 
 def extract_articles_from_epub(epub_path: Path) -> list[dict]:
@@ -1812,6 +2324,16 @@ def extract_articles_from_epub(epub_path: Path) -> list[dict]:
     return articles
 
 
+def parse_date_key(date_str: str) -> datetime:
+    """A YYYYMMDD[-HHMMSS] group key as a (naive, local) datetime; midnight if no time part."""
+    for fmt in ("%Y%m%d-%H%M%S", "%Y%m%d"):
+        try:
+            return datetime.strptime(date_str, fmt)
+        except ValueError:
+            continue
+    raise ValueError(f"Not a date key: {date_str!r}")
+
+
 async def run_regen_audio(date_str: str) -> None:
     """
     Audio-only regeneration: loads the articles sidecar for *date_str* (YYYYMMDD prefix),
@@ -1844,10 +2366,11 @@ async def run_regen_audio(date_str: str) -> None:
 
     # Same source ordering as the daily pipeline, so a rebuilt EPUB or track
     # reflects the current Settings order
-    all_articles = apply_source_order(all_articles, load_json(CONFIG_PATH, {}))
+    all_articles = apply_source_order(all_articles, CONFIG)
 
     # REGEN_TRACK picks what to regenerate:
     #   radio | podcast → that audio track only (one script, other MP3 untouched)
+    #   bulletin        → rebuild the News Bulletin for that date key (slot from its hour)
     #   epub            → rebuild the daily EPUB from saved articles (NO LLM call)
     #   tldr            → re-summarize the TLDR digest only (one cheap LLM call)
     #   unset           → legacy full regen: both tracks + refreshed TLDR
@@ -1857,6 +2380,16 @@ async def run_regen_audio(date_str: str) -> None:
         build_epub_variants(all_articles, date_str)
         log.info("══════════════════════════════════════════════════")
         log.info("  EPUB rebuild complete — %s (no LLM call needed)", date_str)
+        log.info("══════════════════════════════════════════════════")
+        return
+
+    if regen_track == "bulletin":
+        key_time = parse_date_key(date_str)
+        slot = "am" if key_time.hour < 12 else "pm"
+        log.info("Bulletin regen requested (%s slot)", slot)
+        await produce_bulletin(all_articles, slot, date_str, key_time)
+        log.info("══════════════════════════════════════════════════")
+        log.info("  Bulletin regen complete — %s", date_str)
         log.info("══════════════════════════════════════════════════")
         return
 
@@ -1896,12 +2429,12 @@ async def run_regen_audio(date_str: str) -> None:
     if "radio" in responses:
         radio_path = DATA_DIR / f"short-radio-{date_str}.mp3"
         tts_jobs.append(generate_tts(
-            extract_xml_block(responses["radio"], "short_radio"), radio_path, VOICE_SHORT))
+            extract_xml_block(responses["radio"], "short_radio"), radio_path, resolve_voice("radio")))
         files_written.append(radio_path.name)
     if "podcast" in responses:
         podcast_path = DATA_DIR / f"long-podcast-{date_str}.mp3"
         tts_jobs.append(generate_tts(
-            extract_xml_block(responses["podcast"], "long_podcast"), podcast_path, VOICE_LONG))
+            extract_xml_block(responses["podcast"], "long_podcast"), podcast_path, resolve_voice("podcast")))
         files_written.append(podcast_path.name)
 
     await asyncio.gather(*tts_jobs)
