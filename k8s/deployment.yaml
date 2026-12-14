@@ -1,8 +1,13 @@
 # ═══════════════════════════════════════════════════════════════════
-# Kubernetes — Deployment + CronJob
+# Kubernetes — Deployment + CronJobs
+#
+# Prefer Helm? A chart that mirrors this file lives in
+# helm/my-news-station/ (see docs/helm.md).
 #
 # Deployment:   Runs the Rust web server continuously (always-on dashboard)
-# CronJob:      Runs the Python scraper daily at 06:00 UTC
+# CronJobs:     Run the Python scraper twice daily (am 06:00, pm 12:30 UTC)
+# ConfigMap:    news-deploy-config (optional) — keys here show as
+#               "Set by deployment" in the UI and win at startup
 #
 # Secrets required (create before applying):
 #   kubectl create secret generic news-secrets \
@@ -34,6 +39,11 @@ stringData:
   ANTHROPIC_API_KEY: ""               # Required if LLM_BACKEND=claude_api
   CLAUDE_MODEL:      "claude-opus-4-8"
   GEMINI_MODEL:      "gemini-2.5-flash"
+  NTFY_TOPIC:            ""           # Optional — ntfy topic for notifications
+  NTFY_TOKEN:            ""           # Optional — ntfy access token
+  DROPBOX_APP_KEY:       ""           # Optional — Dropbox App-folder app key
+  DROPBOX_APP_SECRET:    ""           # Optional — Dropbox app secret
+  DROPBOX_REFRESH_TOKEN: ""           # Optional — see docs/helm.md
 
 ---
 # ── Web Server Deployment ─────────────────────────────────────────
@@ -111,6 +121,45 @@ spec:
                   name: news-secrets
                   key: CLAUDE_MODEL
                   optional: true
+            - name: GEMINI_MODEL
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: GEMINI_MODEL
+                  optional: true
+            - name: NTFY_TOPIC
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: NTFY_TOPIC
+                  optional: true
+            - name: NTFY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: NTFY_TOKEN
+                  optional: true
+            - name: DROPBOX_APP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: DROPBOX_APP_KEY
+                  optional: true
+            - name: DROPBOX_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: DROPBOX_APP_SECRET
+                  optional: true
+            - name: DROPBOX_REFRESH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: news-secrets
+                  key: DROPBOX_REFRESH_TOKEN
+                  optional: true
+            # Deployment config (optional ConfigMap, see news-deploy-config below)
+            - name: DEPLOY_CONFIG
+              value: /app/deploy-config.json
 
           volumeMounts:
             - name: news-data
@@ -120,6 +169,10 @@ spec:
             - name: seed-config
               mountPath: /app/seed-config.json
               subPath: seed-config.json
+              readOnly: true
+            - name: deploy-config
+              mountPath: /app/deploy-config.json
+              subPath: deploy-config.json
               readOnly: true
 
           resources:
@@ -156,6 +209,10 @@ spec:
           configMap:
             name: news-seed-config
             optional: true   # absent ConfigMap = built-in defaults on fresh PVC
+        - name: deploy-config
+          configMap:
+            name: news-deploy-config
+            optional: true   # absent ConfigMap = nothing set by deployment
 
 ---
 # ── Disaster-recovery seed config ─────────────────────────────────
@@ -182,9 +239,26 @@ data:
     }
 
 ---
-# ── Daily Scraper CronJob ─────────────────────────────────────────
-# Runs the Python pipeline every day at 06:00 UTC.
-# Adjust the schedule field to your preferred time zone offset.
+# ── Deployment config (optional) ──────────────────────────────────
+# Any config.json field set here shows as "Set by deployment" in the UI and
+# wins at startup (UI edits become in-memory overrides until restart).
+# Leave as {} to change nothing. Never put secrets here — use news-secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: news-deploy-config
+  namespace: my-news
+  labels:
+    app.kubernetes.io/name:    news-deploy-config
+    app.kubernetes.io/part-of: my-news
+data:
+  deploy-config.json: |
+    {}
+
+---
+# ── Morning Scraper CronJob (am) ──────────────────────────────────
+# Runs the Python pipeline every day at 06:00 UTC (RUN_SLOT=am).
+# Adjust schedule/timeZone to taste (timeZone needs Kubernetes 1.27+).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -197,6 +271,7 @@ metadata:
 spec:
   # 06:00 UTC daily — adjust as needed
   schedule: "0 6 * * *"
+  timeZone: "Etc/UTC"
 
   # Keep last 3 successful + 1 failed job logs
   successfulJobsHistoryLimit: 3
@@ -251,6 +326,13 @@ spec:
                   value: /app/data
                 - name: PYTHONUNBUFFERED
                   value: "1"
+                - name: RUN_SLOT
+                  value: "am"
+                # Scraper reads the effective config from the server
+                - name: STATION_CONFIG_URL
+                  value: http://news-server.my-news.svc/api/config
+                - name: DEPLOY_CONFIG
+                  value: /app/deploy-config.json
                 - name: LLM_BACKEND
                   valueFrom:
                     secretKeyRef:
@@ -280,6 +362,36 @@ spec:
                       name: news-secrets
                       key: GEMINI_MODEL
                       optional: true
+                - name: NTFY_TOPIC
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: NTFY_TOPIC
+                      optional: true
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: NTFY_TOKEN
+                      optional: true
+                - name: DROPBOX_APP_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_APP_KEY
+                      optional: true
+                - name: DROPBOX_APP_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_APP_SECRET
+                      optional: true
+                - name: DROPBOX_REFRESH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_REFRESH_TOKEN
+                      optional: true
 
               volumeMounts:
                 - name: news-data
@@ -289,6 +401,10 @@ spec:
                 - name: seed-config
                   mountPath: /app/seed-config.json
                   subPath: seed-config.json
+                  readOnly: true
+                - name: deploy-config
+                  mountPath: /app/deploy-config.json
+                  subPath: deploy-config.json
                   readOnly: true
 
               resources:
@@ -310,4 +426,183 @@ spec:
               configMap:
                 name: news-seed-config
                 optional: true
+            - name: deploy-config
+              configMap:
+                name: news-deploy-config
+                optional: true
 
+---
+# ── Afternoon Scraper CronJob (pm) ────────────────────────────────
+# Runs the Python pipeline every day at 12:30 UTC (RUN_SLOT=pm).
+# Adjust schedule/timeZone to taste (timeZone needs Kubernetes 1.27+).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: news-scraper-pm
+  namespace: my-news
+  labels:
+    app.kubernetes.io/name:      news-scraper-pm
+    app.kubernetes.io/part-of:   my-news
+    app.kubernetes.io/component: scraper
+spec:
+  # 12:30 UTC daily — adjust as needed
+  schedule: "30 12 * * *"
+  timeZone: "Etc/UTC"
+
+  # Keep last 3 successful + 1 failed job logs
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+
+  # If previous job is still running when next trigger fires, skip the new one
+  concurrencyPolicy: Forbid
+
+  jobTemplate:
+    spec:
+      # Retry on transient failures (network, rate limits, etc.)
+      backoffLimit: 2
+      activeDeadlineSeconds: 5400   # Kill after 90 minutes
+
+      # Auto-delete finished jobs (and their pods) after 24h so failed
+      # attempts don't linger in cluster views; history limits above still
+      # cap how many exist before the TTL fires
+      ttlSecondsAfterFinished: 86400
+
+      template:
+        metadata:
+          labels:
+            app: news-scraper
+        spec:
+          restartPolicy: OnFailure
+
+          imagePullSecrets:
+            - name: ghcr-pull-secret
+
+          containers:
+            - name: scraper
+              image: ghcr.io/knowlesy/my-news-station:latest   # Same image as the server
+              imagePullPolicy: Always
+
+              # Start Xvfb for Playwright, then run the scraper
+              command:
+                - sh
+                - -c
+                - |
+                  Xvfb :99 -screen 0 1920x1080x24 -ac &>/dev/null &
+                  sleep 2
+                  echo "Starting scraper — $(date)"
+                  python /app/scraper/scraper.py
+                  EXIT_CODE=$?
+                  echo "Scraper finished with exit code $EXIT_CODE"
+                  exit $EXIT_CODE
+
+              env:
+                - name: DISPLAY
+                  value: ":99"
+                - name: DATA_DIR
+                  value: /app/data
+                - name: PYTHONUNBUFFERED
+                  value: "1"
+                - name: RUN_SLOT
+                  value: "pm"
+                # Scraper reads the effective config from the server
+                - name: STATION_CONFIG_URL
+                  value: http://news-server.my-news.svc/api/config
+                - name: DEPLOY_CONFIG
+                  value: /app/deploy-config.json
+                - name: LLM_BACKEND
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: LLM_BACKEND
+                - name: GOOGLE_AI_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: GOOGLE_AI_KEY
+                      optional: true
+                - name: ANTHROPIC_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: ANTHROPIC_API_KEY
+                      optional: true
+                - name: CLAUDE_MODEL
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: CLAUDE_MODEL
+                      optional: true
+                - name: GEMINI_MODEL
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: GEMINI_MODEL
+                      optional: true
+                - name: NTFY_TOPIC
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: NTFY_TOPIC
+                      optional: true
+                - name: NTFY_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: NTFY_TOKEN
+                      optional: true
+                - name: DROPBOX_APP_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_APP_KEY
+                      optional: true
+                - name: DROPBOX_APP_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_APP_SECRET
+                      optional: true
+                - name: DROPBOX_REFRESH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: news-secrets
+                      key: DROPBOX_REFRESH_TOKEN
+                      optional: true
+
+              volumeMounts:
+                - name: news-data
+                  mountPath: /app/data
+                - name: claude-creds
+                  mountPath: /root/.claude
+                - name: seed-config
+                  mountPath: /app/seed-config.json
+                  subPath: seed-config.json
+                  readOnly: true
+                - name: deploy-config
+                  mountPath: /app/deploy-config.json
+                  subPath: deploy-config.json
+                  readOnly: true
+
+              resources:
+                requests:
+                  cpu:    500m
+                  memory: 1Gi
+                limits:
+                  cpu:    2000m
+                  memory: 3Gi
+
+          volumes:
+            - name: news-data
+              persistentVolumeClaim:
+                claimName: news-data-pvc
+            - name: claude-creds
+              persistentVolumeClaim:
+                claimName: claude-creds-pvc
+            - name: seed-config
+              configMap:
+                name: news-seed-config
+                optional: true
+            - name: deploy-config
+              configMap:
+                name: news-deploy-config
+                optional: true

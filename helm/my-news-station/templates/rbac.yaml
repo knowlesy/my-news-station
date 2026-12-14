@@ -1,0 +1,46 @@
+{{- if eq .Values.runner "k8s" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "mns.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mns.fullname" . }}-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mns.fullname" . }}-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "mns.fullname" . }}-runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "mns.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mns.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mns.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "mns.selectorLabels" . | nindent 6 }}
+  strategy:
+    type: Recreate   # avoid PVC mount conflicts on RWO volumes
+  template:
+    metadata:
+      labels:
+        {{- include "mns.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/deploy-config: {{ .Values.settings | toJson | sha256sum }}
+        checksum/seed-config: {{ .Values.seedConfig | toJson | sha256sum }}
+    spec:
+      {{- if eq .Values.runner "k8s" }}
+      serviceAccountName: {{ include "mns.fullname" . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: news-server
+          image: {{ include "mns.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: DATA_DIR
+              value: /app/data
+            - name: FRONTEND_DIR
+              value: /app/frontend
+            - name: BIND_ADDR
+              value: "0.0.0.0:3000"
+            - name: RUST_LOG
+              value: "news_server=info,tower_http=warn"
+            {{- if include "mns.deployConfigEnabled" . }}
+            - name: DEPLOY_CONFIG
+              value: /app/deploy-config.json
+            {{- end }}
+            {{- if eq .Values.runner "k8s" }}
+            - name: SCRAPE_RUNNER
+              value: k8s
+            - name: K8S_CRONJOB_NAME
+              value: {{ include "mns.fullname" . }}-scraper
+            - name: K8S_CRONJOB_NAMES
+              value: {{ include "mns.fullname" . }}-scraper{{ if .Values.schedule.pmEnabled }},{{ include "mns.fullname" . }}-scraper-pm{{ end }}
+            {{- end }}
+            {{- include "mns.secretEnv" . | nindent 12 }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            {{- include "mns.volumeMounts" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+      {{- with include "mns.volumes" . }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

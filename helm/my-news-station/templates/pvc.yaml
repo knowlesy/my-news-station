@@ -1,0 +1,43 @@
+{{- with .Values.persistence.media }}
+{{- if and .enabled (not .existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mns.mediaClaim" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "mns.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: storage
+spec:
+  accessModes:
+    - {{ .accessMode }}
+  resources:
+    requests:
+      storage: {{ .size }}
+  {{- if .storageClass }}
+  storageClassName: {{ .storageClass | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- with .Values.persistence.claudeCreds }}
+{{- if and .enabled (not .existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mns.credsClaim" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "mns.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: claude-credentials
+spec:
+  accessModes:
+    - {{ .accessMode }}
+  resources:
+    requests:
+      storage: {{ .size }}
+  {{- if .storageClass }}
+  storageClassName: {{ .storageClass | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
