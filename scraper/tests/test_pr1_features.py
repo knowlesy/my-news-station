@@ -38,7 +38,7 @@ def station(tmp_path, monkeypatch):
     """A scratch DATA_DIR with a loadable config; `load(**fields)` writes config.json and loads it."""
     monkeypatch.setattr(scraper, "DATA_DIR", tmp_path)
     for name in ("STATION_CONFIG_FILE", "STATION_CONFIG_URL", "RUN_SLOT", "RUN_TRACKS",
-                 "VOICE_SHORT", "VOICE_LONG", "SHORT_SOURCES", "LONG_SOURCES", "REGEN_TRACK",
+                 "VOICE_SHORT", "VOICE_LONG", "TTS_ENGINE", "SHORT_SOURCES", "LONG_SOURCES", "REGEN_TRACK",
                  "DROPBOX_APP_KEY", "DROPBOX_REFRESH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DEPLOY_CONFIG", str(tmp_path / "no-deploy-config.json"))
@@ -422,14 +422,14 @@ def test_no_config_anywhere_is_none_and_load_config_exits(tmp_path, monkeypatch)
 
 
 def test_voice_precedence_env_over_config_over_default(station, monkeypatch):
-    station(voice_short="en-US-AriaNeural", voice_bulletin="en-GB-LibbyNeural")
+    station(tts_engine="edge", voice_short="en-US-AriaNeural", voice_bulletin="en-GB-LibbyNeural")
     assert scraper.resolve_voice("radio") == "en-US-AriaNeural"
     assert scraper.resolve_voice("podcast") == "en-US-GuyNeural"
     assert scraper.resolve_voice("bulletin") == "en-GB-LibbyNeural"
     assert scraper.resolve_voice("ingest") == "en-GB-SoniaNeural"
     monkeypatch.setenv("VOICE_SHORT", "en-AU-NatashaNeural")
     assert scraper.resolve_voice("radio") == "en-AU-NatashaNeural"
-    station()
+    station(tts_engine="edge")
     assert scraper.resolve_voice("bulletin") == "en-GB-RyanNeural"
 
 
@@ -615,7 +615,7 @@ def files(tmp_path):
 
 def test_bulletin_run_writes_folder_and_contract_sidecar(pipeline, monkeypatch):
     rec, set_pool, load = pipeline
-    tmp = load(enable_bulletin=True, enable_radio=False, enable_tldr=False, voice_bulletin="en-GB-LibbyNeural")
+    tmp = load(enable_bulletin=True, enable_radio=False, enable_tldr=False, voice_bulletin="Maeve")
     monkeypatch.setenv("RUN_SLOT", "am")
     set_pool(fresh_pool())
     run_pipeline()
@@ -626,7 +626,7 @@ def test_bulletin_run_writes_folder_and_contract_sidecar(pipeline, monkeypatch):
     assert list(side) == ["track", "slot", "title", "date", "generated_at", "duration", "voice",
                           "outlets_read", "outlets_missing", "source", "sections"]
     assert side["track"] == "bulletin" and side["slot"] == "am" and side["title"] == "Morning bulletin"
-    assert side["voice"] == "en-GB-LibbyNeural" and side["source"] is None
+    assert side["voice"] == "Maeve" and side["source"] is None
     assert side["generated_at"].endswith("Z") and len(side["date"]) == 10
     assert side["outlets_read"] == ["BBC News", "Sky News"] and side["outlets_missing"] == []
     assert [s["headline"] for s in side["sections"]] == ["Intro", "Energy cap cut", "Outro"]
@@ -710,14 +710,14 @@ def test_disabled_tracks_call_no_llm_and_write_no_files(pipeline, monkeypatch):
 
 def test_only_enabled_track_writes_its_audio(pipeline, monkeypatch):
     rec, set_pool, load = pipeline
-    tmp = load(enable_radio=True, enable_podcast=False, enable_tldr=False, voice_short="en-US-AriaNeural")
+    tmp = load(enable_radio=True, enable_podcast=False, enable_tldr=False, voice_short="Lottie")
     monkeypatch.setenv("RUN_SLOT", "am")
     set_pool(fresh_pool())
     run_pipeline()
     assert len(rec.llm_prompts) == 1
     prompt = rec.llm_prompts[0][1]
     assert "<short_radio>" in prompt and "ONLY the following output block(s): <short_radio>" in prompt
-    assert [c[1] for c in rec.tts_calls] == ["en-US-AriaNeural"]
+    assert [c[1] for c in rec.tts_calls] == ["Lottie"]
     assert len(list(tmp.glob("short-radio-*.mp3"))) == 1 and not list(tmp.glob("long-podcast-*"))
 
 
@@ -819,7 +819,7 @@ def test_ingest_dropbox_without_client_is_missing(pipeline, monkeypatch, caplog)
 
 def test_ingest_local_file_is_voiced_word_for_word(pipeline, monkeypatch):
     rec, set_pool, load = pipeline
-    tmp = load(labs_ingest_enabled=True, labs_ingest_path="inbox/brief.md", voice_ingest="en-GB-MaisieNeural",
+    tmp = load(labs_ingest_enabled=True, labs_ingest_path="inbox/brief.md", voice_ingest="Pippa",
                enable_radio=False, enable_tldr=False)
     (tmp / "inbox").mkdir()
     (tmp / "inbox" / "brief.md").write_text(MD)
@@ -828,7 +828,7 @@ def test_ingest_local_file_is_voiced_word_for_word(pipeline, monkeypatch):
     run_pipeline()
     side = json.loads(next(tmp.glob("ingest-*.json")).read_text())
     assert side["track"] == "ingest" and side["title"] == "Daily Explainer" and side["slot"] == "pm"
-    assert side["source"] == "inbox/brief.md" and side["voice"] == "en-GB-MaisieNeural"
+    assert side["source"] == "inbox/brief.md" and side["voice"] == "Pippa"
     assert [s["headline"] for s in side["sections"]] == ["Markets", "Weather"]
     assert all(s["outlets"] == [] for s in side["sections"])
     assert rec.fetches == 0 and rec.llm_prompts == []
