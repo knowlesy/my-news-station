@@ -4,7 +4,12 @@
   "properties": {
     "runner": { "type": "string", "enum": ["local", "k8s"] },
     "timezone": { "type": "string" },
-    "settings": { "type": "object" },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "tts_engine": { "type": "string", "enum": ["phonon", "edge"] }
+      }
+    },
     "service": {
       "type": "object",
       "properties": { "type": { "type": "string", "enum": ["ClusterIP", "NodePort"] } }

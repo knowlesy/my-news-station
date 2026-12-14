@@ -175,13 +175,14 @@ spec:
               subPath: deploy-config.json
               readOnly: true
 
+          # Memory leaves room for a Phonon voice preview (tts.py runs in this pod; ~350 MB peak).
           resources:
             requests:
               cpu:    100m
-              memory: 128Mi
+              memory: 256Mi
             limits:
-              cpu:    500m
-              memory: 512Mi
+              cpu:    1000m
+              memory: 1Gi
 
           livenessProbe:
             httpGet:

@@ -16,7 +16,7 @@ Every morning, the pipeline reads your sources so you don't have to, and produce
 |--------|--------------|
 | 📖 **Daily EPUB newspaper** | Every article, Reader-Mode cleaned, grouped by source — with proper code-block rendering for technical posts |
 | ⚡ **TLDR digest** | A second, compact EPUB: one plain-English sentence per article, laid out for small e-ink screens |
-| 📻 **Flash radio briefing** | A punchy ~30-minute MP3 of the highlight stories, in a neural voice of your choice |
+| 📻 **Flash radio briefing** | A punchy ~30-minute MP3 of the highlight stories, in a neural voice of your choice (Phonon, local; or Microsoft Edge online) |
 | 🎧 **Long-form podcast** | A conversational deep-dive MP3 into the day's technical stories |
 
 And the station around them:
@@ -28,7 +28,7 @@ And the station around them:
 - 📱 **Scan-to-phone QR codes** — every article page in the EPUB carries a small embedded QR of the original URL, so you can jump from e-ink to your phone in one scan. Generated locally at build time — no AI, no network.
 - 🧭 **Source health tracking** — see which feeds are active, degraded, or dead; silence the noisy ones. Inactive-days threshold is configurable.
 - 🗞️ **Smart re-runs** — a same-day re-run diffs against *yesterday*, not the last run: nothing missed, nothing re-fetched, tokens saved via a persistent URL registry.
-- 🎙️ **Voice picker with live TTS preview** — separate voices for briefing and podcast, previewed in one click.
+- 🎙️ **Voice picker with live TTS preview** — pick the speech engine (Phonon, local and offline, or Microsoft Edge online) and a voice per track, previewed in one click.
 - 🖥️ **Catppuccin dashboard** — dual EPUB readers, audio players, live scraper console, new-edition badges, four theme flavours.
 - 🏷️ **Release automation** — every push tags a release; the dashboard shows exactly which build your server is running.
 - 🧹 **Self-cleaning storage** — media older than your configured retention (default 10 days) is removed automatically so volumes never fill up.
@@ -96,11 +96,28 @@ Everything else lives in the dashboard's Settings modal and persists server-side
 - **Daily run time** — when the built-in scheduler fires the pipeline (UTC)
 - **Storage retention** — how many days of editions to keep before cleanup (default 10)
 - **AI & Outputs** — enable/disable each output; pick an LLM backend per output
-- **Voices** — per-track neural voice with instant preview
+- **Speech engine & voices** — Phonon 31M (default, runs on the server, no internet at run time) or Microsoft Edge online voices; a voice per track with instant preview. See [Speech](#speech-phonon-and-edge) below
 - **Show structure & personality** — the system prompt is yours to edit: make the presenter dry, chatty, or ruthless
 - **OPDS catalog** — on/off toggle plus the setup instructions for your install
 - **Paywalled posts** — skip truncated articles (default on)
 - **Source health** — activity per source with one-click silencing; the inactive-days threshold for flagging a source dead is configurable
+
+### Speech: Phonon and Edge
+
+Audio is voiced by one TTS path (`scraper/tts.py`), chosen with the `tts_engine` setting:
+
+| Engine | What it is | Needs |
+|---|---|---|
+| `phonon` (default) | [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en), full-precision (f32), run locally through [`ptts`](https://pypi.org/project/ptts/) | Nothing at run time. The model and the listed voices are baked into the image at build time (`HF_HOME=/app/models/hf`, `HF_HUB_OFFLINE=1`). |
+| `edge` | Microsoft Edge online neural voices through `edge-tts` (>= 7.4.2) | Internet access |
+
+Phonon voices (British, from [gradium/phonon-voices](https://huggingface.co/gradium/phonon-voices)): Freya (default for every track), Maeve, Pippa, Imogen, Lottie, Bryony, Elodie-Rose, Alfie, Hugh, Edwin, Spencer, Toby and Teddy. Edge voices keep their names, for example `en-GB-SoniaNeural`.
+
+- Voices belong to an engine. A voice that does not suit the active engine (an Edge name saved before you switched, say) falls back to the engine default with a warning in the run log, so audio is still produced.
+- `VOICE_SHORT` / `VOICE_LONG` still override the radio and podcast voices on manual runs.
+- Running outside the image: `pip install -r scraper/requirements.txt`, then `python scraper/tts.py prefetch` once to fill the Hugging Face cache (about 100 MB). `PHONON_DEVICE=cpu` pins the CPU. Preview from a shell: `python scraper/tts.py preview --engine phonon --voice Freya --text "Hello" --out hello.mp3`.
+- Cost: a 2-minute bulletin peaks at roughly 470 MB resident and about 20 CPU-seconds on an Apple M3; the audio is generated well faster than real time there. Home-lab timing is not yet measured.
+- Licences for the model, voices and runtime: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ### News Bulletin, On Air, Labs ingest
 
@@ -220,7 +237,7 @@ my-news-station/
 └── .env.example
 ```
 
-**Data flow:** the scraper (Playwright + feedparser) fetches your sources, extracts full articles, deduplicates against a persistent URL registry, merges in anything from earlier runs the same day, and filters paywalled content. TF-IDF clustering picks cross-source highlight stories for the audio tracks. One LLM call per configured backend writes the scripts and the TLDR digest; ebooklib builds the EPUBs and edge-tts renders the audio — all into a shared data volume that the Rust server exposes as the dashboard, `/media`, and the OPDS catalog.
+**Data flow:** the scraper (Playwright + feedparser) fetches your sources, extracts full articles, deduplicates against a persistent URL registry, merges in anything from earlier runs the same day, and filters paywalled content. TF-IDF clustering picks cross-source highlight stories for the audio tracks. One LLM call per configured backend writes the scripts and the TLDR digest; ebooklib builds the EPUBs and the speech engine (Phonon, or edge-tts) renders the audio — all into a shared data volume that the Rust server exposes as the dashboard, `/media`, and the OPDS catalog.
 
 ---
 

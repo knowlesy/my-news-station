@@ -35,6 +35,31 @@ Resource names are `<release>-my-news-station` (set `fullnameOverride` to
 change). The CronJobs are `<fullname>-scraper` (am) and `<fullname>-scraper-pm`
 (pm, skipped when `schedule.pmEnabled: false`).
 
+## Speech engine and voices
+
+The default engine is Phonon 31M (full precision), which runs inside the image
+with the model files baked in: no Hugging Face or other internet access is needed
+at run time (`HF_HOME=/app/models/hf`, `HF_HUB_OFFLINE=1` are set in the image).
+Choose the engine, and optionally each track's voice, with `settings`:
+
+```yaml
+settings:
+  tts_engine: phonon        # or "edge" (Microsoft online voices; needs internet)
+  voice_bulletin: Freya     # Phonon: Freya, Maeve, Pippa, Imogen, Lottie, Bryony,
+                            # Elodie-Rose, Alfie, Hugh, Edwin, Spencer, Toby, Teddy
+```
+
+Left unset, every track uses Freya on Phonon, and Edge falls back to
+`en-GB-SoniaNeural` / `en-US-GuyNeural` / `en-GB-RyanNeural`. A voice that does not
+suit the active engine is replaced by the engine default (with a warning in the
+run log), so existing installs that stored Edge names keep producing audio.
+
+Resources: a 2-minute bulletin with Freya (f32) peaked at about 470 MB resident
+and used about 20 CPU-seconds on an Apple M3. The home-lab CPU timing has not been
+measured; the scraper's `resources` already leave room (3 Gi / 2 CPU). The server
+pod runs the Settings voice preview (about 350 MB each), so its memory limit
+defaults to 1 Gi. The image grows by roughly 110 MB for the model and voices.
+
 ## Settings, the ConfigMap and "Set by deployment"
 
 `settings` is a map of any config field (for example `enable_bulletin`,

@@ -91,6 +91,20 @@ WORKDIR /app
 COPY scraper/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+# ── Phonon speech model (default TTS engine) ─────────────────────
+# The full-precision (f32) Phonon 31M model and the listed voices are downloaded
+# once at build time into a fixed Hugging Face cache inside the image, so a
+# running pod needs no Hugging Face access. tts.py owns the model and voice list.
+# Models are fetched only here; HF_HUB_OFFLINE=1 is set for runtime afterwards.
+ENV HF_HOME=/app/models/hf
+COPY scraper/tts.py /app/scraper/tts.py
+RUN python /app/scraper/tts.py prefetch \
+    && HF_HUB_OFFLINE=1 python /app/scraper/tts.py preview --engine phonon \
+         --voice Freya --text "Build check." --out /tmp/build-check.mp3 \
+    && test -s /tmp/build-check.mp3 && rm -f /tmp/build-check.mp3 \
+    && du -sh /app/models/hf
+ENV HF_HUB_OFFLINE=1
+
 # Install the Chromium build matching the pip-resolved playwright version.
 # (The base image bundles v1.44 browsers, but pip may resolve a newer
 # playwright whose browser revision differs — so this stays version-matched.)
@@ -101,6 +115,10 @@ RUN playwright install chromium
 # Copy application files
 COPY scraper/   /app/scraper/
 COPY frontend/  /app/frontend/
+
+# Licence notices that must travel with the redistributed Phonon model and voices
+COPY THIRD_PARTY_NOTICES.md LICENSE /app/licenses/
+COPY licenses/ /app/licenses/
 
 # Copy compiled Rust server binary from builder stage
 COPY --from=rust-builder /build/target/release/server /app/server

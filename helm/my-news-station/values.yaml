@@ -39,6 +39,7 @@ schedule:
 # Any config field may be set here, e.g.:
 #   enable_bulletin: true
 #   timezone: "Europe/London"
+#   tts_engine: "phonon"   # or "edge" (Microsoft online voices)
 # Every key listed shows as "Set by deployment" in the UI and wins at startup
 # (UI edits become in-memory overrides until restart). Empty = nothing rendered.
 settings: {}
@@ -90,13 +91,16 @@ service:
   annotations: {}
 
 # Server (web) pod.
+# Memory leaves room for a Phonon voice preview: Settings' play button runs
+# tts.py in this pod, and one preview peaks around 350 MB resident (measured on
+# a Mac, CPU path). Several previews at once need more.
 resources:
   requests:
     cpu: 100m
-    memory: 128Mi
+    memory: 256Mi
   limits:
-    cpu: 500m
-    memory: 512Mi
+    cpu: 1000m
+    memory: 1Gi
 
 livenessProbe:
   httpGet:
@@ -118,6 +122,8 @@ podSecurityContext:
 
 # Scraper CronJob pods.
 scraper:
+  # Phonon f32 for a 2-minute bulletin peaked at about 470 MB resident and used
+  # about 20 CPU-seconds on an Apple M3 (8 threads); home-lab timing unmeasured.
   resources:
     requests:
       cpu: 500m
